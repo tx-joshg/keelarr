@@ -13,6 +13,10 @@ export function createMailer(config, password, { createTransportImpl = nodemaile
     port: config.smtpPort,
     secure: config.smtpSecurity === "tls",
     requireTLS: config.smtpSecurity === "starttls",
+    // "None" has to mean none. Without this, a relay that offers STARTTLS is
+    // upgraded anyway, and fails on the self-signed certificate local relays
+    // usually have.
+    ignoreTLS: config.smtpSecurity === "none",
     auth: config.smtpUser ? { user: config.smtpUser, pass: password || "" } : undefined,
     pool: true,
     maxConnections: 1,

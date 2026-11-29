@@ -15,8 +15,10 @@ import {
   normalizeTautulliUsers,
   normalizeWatchStats,
   parseTautulliConfig,
-  requestsByPlexUser
+  requestsByPlexUser,
+  titleKey
 } from "../src/lib/newsletter/sources.js";
+import { createMailer } from "../src/lib/newsletter/mailer.js";
 import {
   buildPlexIndex,
   composeNewsletter,
@@ -322,7 +324,7 @@ test("the HTML escapes titles and carries the unsubscribe link; the text copy ma
 
 /* ----------------------------------------------------------------- service */
 
-function stubService({ state = { users: {} }, configOverrides = {}, sendImpl = null, tautulliMissing = false } = {}) {
+function stubService({ state = { users: {} }, configOverrides = {}, sendImpl = null, tautulliMissing = false, libraryOverrides = {} } = {}) {
   const sent = [];
   let currentState = { lastWindowKey: null, lastRunAt: null, lastJobId: null, ...state };
   const settings = {
@@ -374,7 +376,8 @@ function stubService({ state = { users: {} }, configOverrides = {}, sendImpl = n
       movies: async () => ({ ok: true, data: [] }),
       episodeHistory: async () => ({ ok: true, data: [] }),
       series: async () => ({ ok: true, data: [] }),
-      episodes: async () => ({ ok: true, data: [] })
+      episodes: async () => ({ ok: true, data: [] }),
+      ...libraryOverrides
     },
     createMailerImpl: () => ({
       verify: async () => true,
@@ -419,6 +422,42 @@ test("an unsubscribed viewer is left out, and a bad link changes nothing", async
 
   await service.resubscribe("11");
   assert.equal(state().users["11"].unsubscribedAt, undefined);
+});
+
+test("a viewer who unsubscribes while a send is running is not sent to", async () => {
+  let service;
+  const sent = [];
+  ({ service } = stubService({
+    configOverrides: { skipEmpty: false },
+    sendImpl: async (message) => {
+      sent.push(message.to);
+      await service.unsubscribe("12", signViewerToken("s".repeat(64), "unsubscribe", "12"));
+    }
+  }));
+
+  const job = service.startSend({ trigger: "manual" });
+  await service.jobs.settled(job.id);
+
+  assert.equal(job.status, "succeeded", JSON.stringify(job.error));
+  assert.deepEqual(sent, ["sam@example.com"]);
+});
+
+test("new movies are kept for the next email when Radarr fails on this one", async () => {
+  const { service, state } = stubService({
+    libraryOverrides: { movieHistory: async () => ({ ok: false, error: "Radarr did not answer." }) }
+  });
+  const job = service.startSend({ trigger: "manual" });
+  await service.jobs.settled(job.id);
+
+  const sam = state().users["11"];
+  assert.equal(sam.lastSentAt, new Date(SUNDAY_0905).toISOString());
+  assert.equal(sam.moviesSentAt, null, "the movie watermark must not move past arrivals that were never shown");
+
+  const ok = stubService({ state: { users: { 11: { lastSentAt: "2026-11-22T15:05:00.000Z", moviesSentAt: "2026-11-15T15:05:00.000Z" } } } });
+  const windows = ok.service.viewerWindows(ok.state().users["11"], config({}), SUNDAY_0905);
+  assert.equal(windows.moviesSince, Date.parse("2026-11-15T15:05:00.000Z"));
+  assert.equal(windows.showsSince, Date.parse("2026-11-22T15:05:00.000Z"));
+  assert.equal(ok.service.oldestSince([{ id: "11" }], config({}), ok.state(), SUNDAY_0905), Date.parse("2026-11-15T15:05:00.000Z"));
 });
 
 test("one failed delivery is recorded without stopping the others", async () => {
@@ -494,4 +533,21 @@ test("the unsubscribe page is open without a password, and only acts on a POST w
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("titles in any script get distinct keys, and accents fold", () => {
+  assert.notEqual(titleKey("千と千尋の神隠し"), titleKey("君の名は。"));
+  assert.notEqual(titleKey("Тьма"), "");
+  assert.equal(titleKey("Amélie", 2001), titleKey("Amelie", 2001));
+  assert.notEqual(titleKey("!!!"), titleKey("???"));
+});
+
+test("security None never upgrades to STARTTLS", () => {
+  const options = [];
+  const make = (security) => createMailer({ smtpHost: "relay", smtpPort: 25, smtpSecurity: security, fromAddress: "a@b.c" }, "", { createTransportImpl: (o) => { options.push(o); return {}; } });
+  make("none");
+  make("starttls");
+  assert.equal(options[0].ignoreTLS, true);
+  assert.equal(options[1].ignoreTLS, false);
+  assert.equal(options[1].requireTLS, true);
 });

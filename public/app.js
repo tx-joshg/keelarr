@@ -5482,6 +5482,11 @@ async function loadNewsletter() {
     nl.dirty = false;
     nl.password = "";
     nl.clearPassword = false;
+  } catch (error) {
+    // Set before the render below, so the view shows the error instead of
+    // starting another load.
+    nl.loadError = error.message;
+    throw error;
   } finally {
     nl.loading = false;
     render();
@@ -5756,8 +5761,9 @@ function renderNewsletterView() {
   const nl = newsletterUi();
 
   if (!nl.data) {
-    // Fetched after this render, not inside it: loading renders too.
-    if (!nl.loading) {
+    // Fetched after this render, not inside it: loading renders too. After a
+    // failure it waits for Try again rather than retrying in a loop.
+    if (!nl.loading && !nl.loadError) {
       nl.loading = true;
       queueMicrotask(() => loadNewsletter().catch((error) => {
         nl.loading = false;

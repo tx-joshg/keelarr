@@ -231,8 +231,15 @@ export function artworkUrl(images, coverType, width) {
   return remote.replace("/t/p/original/", `/t/p/w${width}/`);
 }
 
+/**
+ * A title reduced to what Plex, Radarr and Sonarr agree on: letters and
+ * digits in any script, with accents and punctuation dropped. A title with
+ * none of either keeps its own text rather than collapsing to the same empty
+ * key as every other one.
+ */
 export function titleKey(title, year = null) {
-  const base = String(title || "").toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "");
+  const raw = String(title || "").trim().toLowerCase();
+  const base = raw.normalize("NFKD").replace(/\p{M}+/gu, "").replace(/[^\p{L}\p{N}]+/gu, "") || (raw ? `raw:${raw}` : "");
   return year ? `${base}:${year}` : base;
 }
 

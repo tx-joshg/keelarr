@@ -338,7 +338,12 @@ export class NewsletterService {
       shows: [],
       requests: new Map(),
       artIndex: new Map(),
-      sonarr: apps.sonarr || null
+      sonarr: apps.sonarr || null,
+      // Whether each arrivals source answered. A viewer's watermark for a
+      // source moves only when it did, so a Radarr outage does not drop that
+      // week's movies from the next email.
+      moviesOk: false,
+      showsOk: false
     };
 
     let movieList = [];
@@ -349,8 +354,10 @@ export class NewsletterService {
         this.library.movieHistory(apps.radarr.baseUrl, apps.radarr.key, since),
         this.library.movies(apps.radarr.baseUrl, apps.radarr.key)
       ]);
-      if (history.ok) shared.movies = normalizeMovieImports(history.data);
-      else warnings.push(`Radarr: ${history.error} New movies are left out.`);
+      if (history.ok) {
+        shared.movies = normalizeMovieImports(history.data);
+        shared.moviesOk = true;
+      } else warnings.push(`Radarr: ${history.error} New movies are left out.`);
       movieList = movies.ok ? movies.data : [];
     } else {
       warnings.push("Radarr is not available, so new movies are left out.");
@@ -361,8 +368,10 @@ export class NewsletterService {
         this.library.episodeHistory(apps.sonarr.baseUrl, apps.sonarr.key, since),
         this.library.series(apps.sonarr.baseUrl, apps.sonarr.key)
       ]);
-      if (history.ok) shared.shows = normalizeEpisodeImports(history.data, { since: sinceEpoch });
-      else warnings.push(`Sonarr: ${history.error} New TV is left out.`);
+      if (history.ok) {
+        shared.shows = normalizeEpisodeImports(history.data, { since: sinceEpoch });
+        shared.showsOk = true;
+      } else warnings.push(`Sonarr: ${history.error} New TV is left out.`);
       seriesList = series.ok ? series.data : [];
     } else {
       warnings.push("Sonarr is not available, so new TV is left out.");
@@ -414,11 +423,21 @@ export class NewsletterService {
     };
   }
 
+  viewerWindows(record, config, now) {
+    const at = (value) => viewerSince({ lastSentAt: value, cadence: config.cadence, now });
+    const lastSentAt = record?.lastSentAt;
+    return {
+      since: at(lastSentAt),
+      moviesSince: at(record?.moviesSentAt ?? lastSentAt),
+      showsSince: at(record?.showsSentAt ?? lastSentAt)
+    };
+  }
+
   buildEmail({ viewer, shared, perViewer, config, settings, state, secrets, now }) {
-    const since = viewerSince({ lastSentAt: state.users[viewer.id]?.lastSentAt, cadence: config.cadence, now });
+    const windows = this.viewerWindows(state.users[viewer.id], config, now);
     const model = composeNewsletter({
       viewer,
-      since,
+      ...windows,
       now,
       tz: settings.tz,
       config,
@@ -444,7 +463,10 @@ export class NewsletterService {
   }
 
   oldestSince(viewers, config, state, now) {
-    return Math.min(now - 7 * DAY_MS, ...viewers.map((viewer) => viewerSince({ lastSentAt: state.users[viewer.id]?.lastSentAt, cadence: config.cadence, now })));
+    return Math.min(
+      now - 7 * DAY_MS,
+      ...viewers.flatMap((viewer) => Object.values(this.viewerWindows(state.users[viewer.id], config, now)))
+    );
   }
 
   /** One viewer's email exactly as it would be sent now, without sending it. */
@@ -561,6 +583,10 @@ export class NewsletterService {
           const state = await this.readState();
           let result;
 
+          // They may have clicked Unsubscribe while earlier viewers were
+          // being sent to.
+          if (state.users[viewer.id]?.unsubscribedAt) continue;
+
           try {
             const perViewer = await this.gatherViewer(connection, shared, viewer, now);
             const email = this.buildEmail({ viewer, shared, perViewer, config, settings, state, secrets, now });
@@ -583,13 +609,18 @@ export class NewsletterService {
           // still covers everything since the last one they actually got.
           await this.updateState((current) => {
             const record = current.users[viewer.id] || {};
+            const sent = result.outcome === "sent";
+            const at = new Date(now).toISOString();
+            const previous = record.lastSentAt || null;
             return {
               ...current,
               users: {
                 ...current.users,
                 [viewer.id]: {
                   ...record,
-                  lastSentAt: result.outcome === "sent" ? new Date(now).toISOString() : record.lastSentAt || null,
+                  lastSentAt: sent ? at : previous,
+                  moviesSentAt: sent && shared.moviesOk ? at : (record.moviesSentAt ?? previous),
+                  showsSentAt: sent && shared.showsOk ? at : (record.showsSentAt ?? previous),
                   lastResult: result
                 }
               }

@@ -271,6 +271,10 @@ function joinList(parts) {
 export function composeNewsletter({
   viewer,
   since,
+  // Each arrivals list can lag behind `since` when its source failed on an
+  // earlier send, so those titles are not lost.
+  moviesSince = since,
+  showsSince = since,
   now,
   tz,
   config,
@@ -292,11 +296,11 @@ export function composeNewsletter({
   const limit = config.maxItems;
 
   const myMovies = sections.newMovies || sections.hero
-    ? movies.filter((movie) => movie.importedAt > since).map((movie) => ({ ...movie, requested: requested(movie, requests) }))
+    ? movies.filter((movie) => movie.importedAt > moviesSince).map((movie) => ({ ...movie, requested: requested(movie, requests) }))
     : [];
   const myShows = sections.newTv || sections.hero
     ? shows
-        .map((show) => ({ ...show, episodes: show.episodes.filter((item) => item.importedAt > since) }))
+        .map((show) => ({ ...show, episodes: show.episodes.filter((item) => item.importedAt > showsSince) }))
         .filter((show) => show.episodes.length > 0)
         .map((show) => ({ ...show, requested: requested(show, requests), watchedCount: watched.get(titleKey(show.title)) || 0 }))
     : [];
