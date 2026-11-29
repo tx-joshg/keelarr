@@ -137,7 +137,9 @@ export class NewsletterService {
       this.loadSettings(),
       this.smtpPassword()
     ]);
-    const lastJob = state.lastJobId ? this.jobs.get(state.lastJobId) : null;
+    // Jobs live in memory and are pruned, so after a restart or a busy spell
+    // the saved id names nothing. That is "no recent job", not an error.
+    const lastJob = state.lastJobId && this.jobs.jobs?.has(state.lastJobId) ? this.jobs.get(state.lastJobId) : null;
 
     return {
       ok: true,

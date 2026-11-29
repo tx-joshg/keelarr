@@ -495,6 +495,12 @@ test("a send fails out loud when Tautulli cannot list the viewers", async () => 
   assert.deepEqual(sent, []);
 });
 
+test("settings still load when the last newsletter job is gone", async () => {
+  const { service } = stubService({ state: { users: {}, lastJobId: "job-from-before-a-restart" } });
+  const described = await service.describe();
+  assert.equal(described.ok ?? true, true);
+});
+
 test("one failed delivery is recorded without stopping the others", async () => {
   const { service, state } = stubService({
     configOverrides: { skipEmpty: false },
