@@ -44,7 +44,8 @@ test("the catalog's own defaults never collide", () => {
   const result = evaluateCompatibility({
     selectedServiceIds: [
       "prowlarr", "flaresolverr", "sabnzbd", "qbittorrent", "radarr", "sonarr",
-      "lidarr", "bazarr", "jellyfin", "trailarr", "seerr", "ombi", "tautulli"
+      "lidarr", "bazarr", "jellyfin", "trailarr", "seerr", "ombi", "tautulli",
+      "maintainerr"
     ]
   });
 
@@ -244,4 +245,41 @@ test("a wildcard binding still collides with an address-specific one on the same
   });
 
   assert.equal(result.ok, false);
+});
+
+// --- Maintainerr ---
+
+test("Maintainerr on a full Jellyfin stack says nothing", () => {
+  const result = evaluateCompatibility({
+    selectedServiceIds: ["prowlarr", "radarr", "sonarr", "sabnzbd", "jellyfin", "seerr", "maintainerr"]
+  });
+
+  assert.deepEqual(result.findings, []);
+});
+
+test("Maintainerr beside a Plex Keelarr does not manage is satisfied about media servers", () => {
+  const result = evaluateCompatibility({
+    selectedServiceIds: ["radarr", "maintainerr"],
+    discovered: [{ image: "plexinc/pms-docker:latest" }]
+  });
+
+  assert.equal(find(result, "maintainerr-without-media-server"), null);
+});
+
+test("Maintainerr with no media server anywhere is advised, not refused", () => {
+  const result = evaluateCompatibility({ selectedServiceIds: ["radarr", "maintainerr"] });
+  const finding = find(result, "maintainerr-without-media-server");
+
+  assert.equal(result.ok, true);
+  assert.equal(finding.severity, COMPATIBILITY_SEVERITY.ADVICE);
+  assert.match(finding.remedy, /Jellyfin/);
+});
+
+test("Maintainerr without Radarr or Sonarr is told removals go through them", () => {
+  const result = evaluateCompatibility({ selectedServiceIds: ["jellyfin", "maintainerr"] });
+  const finding = find(result, "maintainerr-without-library-apps");
+
+  assert.equal(finding.severity, COMPATIBILITY_SEVERITY.ADVICE);
+  assert.deepEqual(finding.subjects, ["maintainerr"]);
+  assert.equal(find(evaluateCompatibility({ selectedServiceIds: ["jellyfin", "sonarr", "maintainerr"] }), "maintainerr-without-library-apps"), null);
 });

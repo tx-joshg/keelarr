@@ -22,8 +22,9 @@ real stack:
 | Controller password and a closed API | [testing.md](testing.md#credentials-and-safety) |
 | Published multi-arch image | `ghcr.io/tx-joshg/keelarr` |
 
-Twelve services in the catalog: Prowlarr, Radarr, Sonarr, Lidarr, Bazarr,
-SABnzbd, qBittorrent, FlareSolverr, Jellyfin, Trailarr, Ombi, Tautulli.
+Fourteen services in the catalog: Prowlarr, Radarr, Sonarr, Lidarr, Bazarr,
+SABnzbd, qBittorrent, FlareSolverr, Jellyfin, Trailarr, Seerr, Ombi, Tautulli,
+Maintainerr.
 
 ## What is actually next
 
@@ -62,10 +63,10 @@ Stated so nobody spends time rediscovering them:
   was gone, its own database still points at the old one. The wiring check
   reports this as drift for apps with an API; for Trailarr and Ombi it can only
   warn, because correcting it would mean writing into their schema.
-- **Trailarr, Ombi and Tautulli are not wired.** They are deployed, health-checked
-  and monitored. Their settings live in SQLite with no documented write API, and
-  writing into another app's schema is out of scope — it breaks on their next
-  migration and Keelarr would own the corruption.
+- **Trailarr, Ombi, Tautulli and Maintainerr are not wired.** They are deployed,
+  health-checked and monitored. Their settings live in SQLite with no documented
+  write API, and writing into another app's schema is out of scope — it breaks
+  on their next migration and Keelarr would own the corruption.
 - **The Docker socket path is hardcoded** to `/var/run/docker.sock`.
 
 ## Not being built

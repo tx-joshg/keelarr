@@ -293,6 +293,44 @@ const RULES = [
     }
   },
   {
+    id: "maintainerr-without-media-server",
+    severity: COMPATIBILITY_SEVERITY.ADVICE,
+    evaluate: ({ has, mediaServers }) => {
+      if (!has("maintainerr") || has("jellyfin") || mediaServers.length > 0) {
+        return [];
+      }
+
+      return [{
+        subjects: ["maintainerr"],
+        summary: "Maintainerr has no media server to read libraries from.",
+        // Every rule it has is written against a Plex, Jellyfin or Emby library
+        // — watch history, added dates, collections. Without one it installs
+        // and has no library to judge.
+        consequence: "It will install, but there is no library for its rules to look at.",
+        remedy: "Add Jellyfin, or point Maintainerr at a Plex, Emby or Jellyfin you already run."
+      }];
+    }
+  },
+  {
+    id: "maintainerr-without-library-apps",
+    severity: COMPATIBILITY_SEVERITY.ADVICE,
+    evaluate: ({ has }) => {
+      if (!has("maintainerr") || has("radarr") || has("sonarr")) {
+        return [];
+      }
+
+      return [{
+        subjects: ["maintainerr"],
+        summary: "Maintainerr has nothing to remove media through.",
+        // Not a claim that it does nothing: rules still build collections in
+        // the media server. The removal itself — deleting files and
+        // unmonitoring — is a request to Radarr or Sonarr.
+        consequence: "Its rules can still build collections, but deleting and unmonitoring are done by Radarr and Sonarr.",
+        remedy: "Add Radarr or Sonarr."
+      }];
+    }
+  },
+  {
     id: "flaresolverr-without-prowlarr",
     severity: COMPATIBILITY_SEVERITY.ADVICE,
     evaluate: ({ has }) => {

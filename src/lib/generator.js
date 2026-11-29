@@ -64,7 +64,7 @@ export function renderEnvExampleText(entries) {
 
 /**
  * Prepares the config directory for an image that runs as the stack identity
- * through Compose's `user:` rather than PUID/PGID (Seerr).
+ * through Compose's `user:` rather than PUID/PGID (Seerr, Maintainerr).
  *
  * LinuxServer images start as root and chown their own /config, so a bind
  * source Docker creates as root is harmless for them. An image started directly

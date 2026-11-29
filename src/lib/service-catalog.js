@@ -48,7 +48,8 @@ export const SERVICE_ORDER = [
   "trailarr",
   "seerr",
   "ombi",
-  "tautulli"
+  "tautulli",
+  "maintainerr"
 ];
 
 export const SERVICE_CATALOG = {
@@ -196,6 +197,46 @@ export const SERVICE_CATALOG = {
       };
     }
   },
+  maintainerr: {
+    id: "maintainerr",
+    name: "Maintainerr",
+    family: "maintenance",
+    description: "Library clean-up by rules you set: what nobody watches is collected, then removed through Radarr and Sonarr.",
+    defaultPort: 6246,
+    defaultImage: "ghcr.io/maintainerr/maintainerr:latest",
+    // The project moved from its author's account to its own organisation, and
+    // installs pulled before that still carry the old repository. Docker Hub's
+    // maintainerr/maintainerr needs no entry: with the registry stripped it is
+    // the same repository as the GHCR default.
+    altImages: ["jorenn92/maintainerr"],
+    // Holds its database, logs and settings in one directory, and it is not
+    // /config: the image declares DATA_DIR=/opt/data and writes there. Mounting
+    // /config instead starts fine and forgets every rule on the next recreate.
+    volumes: ["config"],
+    configMount: "/opt/data",
+    // Same situation as Seerr: not a LinuxServer image, runs as `USER node`
+    // (1000:1000) and has no PUID/PGID handling, so Compose's `user:` is the
+    // only lever. Upstream's own compose example sets `user:` for this reason.
+    //
+    // Safe for the same reason it is safe for Seerr: no media mount. Maintainerr
+    // can optionally mount the library to sweep up leftover folders, but its
+    // actual deletions go through Radarr and Sonarr, which own the files. Giving
+    // it the library would make this identity matter for media again, which is
+    // exactly what docs/architecture.md#identity warns against.
+    runsAsStackIdentity: true,
+    // 200 for the UI; a redirect while it routes to its first page is still a
+    // reachable app.
+    healthStatuses: [200, 301, 302, 303, 307, 308],
+    buildEnvironment(service) {
+      return {
+        TZ: "${TZ}",
+        // Pinned to the container side of the mapping, as with Seerr's PORT:
+        // the image listens on whatever UI_PORT says, so an edited host port
+        // must not be able to move the listener away from the mapped port.
+        UI_PORT: String(service.port)
+      };
+    }
+  },
   sabnzbd: {
     ...baseLsio(
       "sabnzbd",
@@ -270,7 +311,7 @@ export function getServiceDefinition(id) {
 
 /**
  * Where a service keeps its config inside the container. Almost every app uses
- * /config; Seerr does not. Every consumer that looks for "the config mount" —
+ * /config; Seerr and Maintainerr do not. Every consumer that looks for "the config mount" —
  * Compose generation, adoption checks, import previews, snapshots — has to ask
  * here rather than assume, or it will judge a correctly mounted Seerr broken.
  */

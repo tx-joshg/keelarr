@@ -74,7 +74,8 @@ means and what else is still Docker-only.
 
 `compatibility.js` judges a selection of apps before any of it is installed —
 port collisions, two request portals, Seerr with no media server to sign in
-against, Tautulli on a stack with no Plex.
+against, Tautulli on a stack with no Plex, Maintainerr with no media server or
+nothing to remove media through.
 
 It refuses almost nothing. Only `blocked` findings stop a save, and the only
 blocked rule is a port collision, which genuinely cannot start. Conflicts are
