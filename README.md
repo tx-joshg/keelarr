@@ -57,6 +57,11 @@ It runs as one container, reads your Docker socket, and gives you:
   should manage and each one says whether that means installing it or adopting a
   container already on the host — and which combinations will not work, before
   any of them is written.
+- **A newsletter written to each viewer.** Every Plex viewer you choose gets
+  their own email: what arrived since their last one, what they left
+  half-watched, and their own watch time. Read from Tautulli, Seerr, Radarr and
+  Sonarr, sent through your own mail server. See
+  [docs/newsletter.md](docs/newsletter.md).
 
 Fourteen apps in the catalog: Prowlarr, Radarr, Sonarr, Lidarr, Bazarr, SABnzbd,
 qBittorrent, FlareSolverr, Jellyfin, Trailarr, Seerr, Ombi, Tautulli, Maintainerr.

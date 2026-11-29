@@ -32,3 +32,10 @@ export const authPath = path.join(dataDir, "auth.json");
 export const logPath = process.env.KEELARR_LOG_PATH
   ? path.resolve(process.env.KEELARR_LOG_PATH)
   : path.join(dataDir, "keelarr.log");
+// The newsletter's settings, what it has sent to whom, and its secrets — three
+// files rather than keys in settings.json. Settings are rendered into
+// deploy/.env and returned by /api/state; a mail password belongs in neither,
+// and per-viewer send records would churn the settings file every week.
+export const newsletterConfigPath = path.join(dataDir, "newsletter.json");
+export const newsletterStatePath = path.join(dataDir, "newsletter-state.json");
+export const newsletterSecretsPath = path.join(dataDir, "newsletter-secrets.json");

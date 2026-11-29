@@ -177,6 +177,61 @@ export function createHttpApp({
   });
 
   /**
+   * The newsletter's unsubscribe page: the one page served without the
+   * password, because the people using it are viewers, not the operator.
+   *
+   * It does exactly one thing, for exactly one viewer, and only with a link
+   * this controller signed for that viewer. GET only shows a button, because
+   * mail scanners follow links; the unsubscribe itself is a POST, which is also
+   * what a mail app's own Unsubscribe button sends (RFC 8058).
+   */
+  const unsubscribePage = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title></head>
+<body style="margin:0;background:#141414;color:#f2f2f2;font:16px/1.5 Helvetica,Arial,sans-serif;"><main style="max-width:440px;margin:12vh auto;padding:0 20px;">${body}</main></body></html>`;
+  const escapePage = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
+  const newsletterAvailable = () => typeof keelarrApp.unsubscribeNewsletterViewer === "function";
+
+  app.use("/newsletter/unsubscribe", (_request, response, next) => {
+    response.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
+    response.setHeader("Referrer-Policy", "no-referrer");
+    response.setHeader("Cache-Control", "no-store");
+    next();
+  });
+
+  app.get("/newsletter/unsubscribe", async (request, response, next) => {
+    try {
+      const viewerId = String(request.query.u || "");
+      const token = String(request.query.t || "");
+
+      if (!newsletterAvailable() || !(await keelarrApp.checkNewsletterUnsubscribe(viewerId, token))) {
+        response.status(404).type("html").send(unsubscribePage("Link not recognised", "<h1 style=\"font-size:24px;\">This link doesn't work</h1><p style=\"color:#a8a8a8;\">It may have been copied incompletely. Use the Unsubscribe link in your latest email.</p>"));
+        return;
+      }
+
+      const action = `/newsletter/unsubscribe?${new URLSearchParams({ u: viewerId, t: token })}`;
+      response.type("html").send(unsubscribePage("Unsubscribe", `<h1 style="font-size:24px;">Stop these emails?</h1><p style="color:#a8a8a8;">You won't get the newsletter any more. The server's owner can turn it back on for you.</p><form method="post" action="${escapePage(action)}"><button type="submit" style="background:#e3263b;color:#fff;border:0;border-radius:4px;padding:12px 20px;font-size:16px;font-weight:bold;cursor:pointer;">Unsubscribe</button></form>`));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/newsletter/unsubscribe", async (request, response, next) => {
+    try {
+      const result = newsletterAvailable()
+        ? await keelarrApp.unsubscribeNewsletterViewer(String(request.query.u || ""), String(request.query.t || ""))
+        : { ok: false };
+
+      if (!result.ok) {
+        response.status(404).type("html").send(unsubscribePage("Link not recognised", "<h1 style=\"font-size:24px;\">This link doesn't work</h1>"));
+        return;
+      }
+
+      response.type("html").send(unsubscribePage("Unsubscribed", `<h1 style="font-size:24px;">You're unsubscribed</h1><p style="color:#a8a8a8;">You won't get the ${escapePage(result.server)} newsletter any more.</p>`));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  /**
    * Everything else under /api is gated.
    *
    * Keelarr drives the Docker socket, so an unauthenticated caller here could
@@ -521,6 +576,27 @@ export function createHttpApp({
       next(error);
     }
   });
+
+  const newsletterRoute = (handler) => async (request, response, next) => {
+    try {
+      if (typeof keelarrApp.describeNewsletter !== "function") {
+        throw new KeelarrHttpError("The newsletter is not available in demo mode.", 404);
+      }
+
+      response.json(await handler(request));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  app.get("/api/newsletter", newsletterRoute(() => keelarrApp.describeNewsletter()));
+  app.post("/api/newsletter", newsletterRoute((request) => keelarrApp.saveNewsletter(request.body || {})));
+  app.post("/api/newsletter/verify", newsletterRoute(() => keelarrApp.verifyNewsletterSmtp()));
+  app.get("/api/newsletter/viewers", newsletterRoute(() => keelarrApp.listNewsletterViewers()));
+  app.get("/api/newsletter/preview/:viewerId", newsletterRoute((request) => keelarrApp.previewNewsletter(request.params.viewerId)));
+  app.post("/api/newsletter/test", newsletterRoute((request) => keelarrApp.sendNewsletterTest(request.body || {})));
+  app.post("/api/newsletter/send", newsletterRoute(() => keelarrApp.sendNewsletterNow()));
+  app.post("/api/newsletter/viewers/:viewerId/resubscribe", newsletterRoute((request) => keelarrApp.resubscribeNewsletterViewer(request.params.viewerId)));
 
   app.get("/demo/apps/:serviceId", async (request, response, next) => {
     try {
