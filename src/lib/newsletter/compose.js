@@ -250,6 +250,72 @@ function showBadge(show, isRequested) {
   return show.episodes.length > 1 ? `${show.episodes.length} new` : "New episode";
 }
 
+/** "Leaves today", "Leaves tomorrow", "Leaves in 5 days". */
+export function describeLeaving(leavesAt, now) {
+  const days = Math.max(0, Math.ceil((leavesAt - now) / DAY_MS));
+  return days === 0 ? "Leaves today" : days === 1 ? "Leaves tomorrow" : `Leaves in ${days} days`;
+}
+
+/**
+ * What is leaving, ranked for this viewer: things they started, then things
+ * they asked for, then the rest by date. Movies they have finished are left
+ * out, so nobody is nagged about what they have already seen.
+ */
+function buildLeavingSoon({ leaving, history, movieHistory, requests, watched, now, limit, links }) {
+  if (!leaving.length) {
+    return null;
+  }
+
+  // Their whole movie history when it was fetched, so a movie finished a year
+  // ago still counts as finished.
+  const movieRows = (movieHistory || history).filter((row) => row.kind === "movie");
+
+  // The same movie: by Plex id when both sides have one, else by title and
+  // year when both have a year, and by title alone only as a last resort, so
+  // finishing Dune (1984) does not hide Dune (2021).
+  const sameMovie = (row, item) => {
+    if (row.ratingKey && item.ratingKey) return String(row.ratingKey) === String(item.ratingKey);
+    if (row.year && item.year) return titleKey(row.title, row.year) === titleKey(item.title, item.year);
+    return titleKey(row.title) === titleKey(item.title);
+  };
+  const isFinished = (row) => row.watched || row.percent >= FINISHED;
+  const has = (state, item) => movieRows.some((row) => sameMovie(row, item) && (state === "finished" ? isFinished(row) : !isFinished(row) && row.percent >= STARTED));
+  const finished = "finished";
+  const started = "started";
+
+  const ranked = leaving
+    .filter((item) => item.kind !== "movie" || !has(finished, item))
+    .map((item) => {
+      const isRequested = requested(item, requests);
+      const reason = item.kind === "movie"
+        ? (has(started, item) ? "You started this" : isRequested ? "You asked for this" : null)
+        : ((watched.get(titleKey(item.title)) || 0) > 0 ? "You've been watching" : isRequested ? "You asked for this" : null);
+      const rank = reason === "You started this" || reason === "You've been watching" ? 2 : reason ? 1 : 0;
+      return { ...item, reason, rank };
+    })
+    .sort((a, b) => b.rank - a.rank || a.leavesAt - b.leavesAt);
+
+  const items = ranked.slice(0, Math.min(limit, 8)).map((item) => ({
+    title: item.title,
+    caption: item.scope === "part" ? `Some episodes · ${describeLeaving(item.leavesAt, now)}` : describeLeaving(item.leavesAt, now),
+    image: item.poster,
+    badge: item.reason,
+    url: plexUrl(links.serverId, item.ratingKey) || linkFor(item, links)
+  }));
+
+  if (!items.length) {
+    return null;
+  }
+
+  return {
+    items,
+    more: Math.max(0, ranked.length - items.length),
+    // Only a title that matters to them makes the email worth sending on its
+    // own; a stranger's movie leaving does not.
+    relevant: ranked.filter((item) => item.rank > 0).length
+  };
+}
+
 function plural(count, one, many = `${one}s`) {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -282,8 +348,10 @@ export function composeNewsletter({
   shows = [],
   requests = null,
   history = [],
+  movieHistory = null,
   stats = null,
   upNext = [],
+  leaving = [],
   artIndex = new Map(),
   plexIndex = { movies: new Map(), shows: new Map() },
   serverId = null
@@ -408,10 +476,12 @@ export function composeNewsletter({
     continueWatching = items.length ? { items } : null;
   }
 
+  const leavingSoon = sections.leavingSoon ? buildLeavingSoon({ leaving, history, movieHistory, requests, watched, now, limit, links }) : null;
+
   const statsSection = sections.stats ? buildStats({ stats, history, now, tz }) : null;
 
   const newCount = (hero ? 1 : 0) + myMovies.length + myShows.length;
-  const isEmpty = newCount === 0 && !continueWatching;
+  const isEmpty = newCount === 0 && !continueWatching && !(leavingSoon?.relevant > 0);
 
   // The subject leads with the most personal thing in the email.
   const others = newCount - (hero ? 1 : 0);
@@ -423,6 +493,8 @@ export function composeNewsletter({
     subject = `${name}, new episodes of ${hero.title} are here`;
   } else if (newCount > 0) {
     subject = `${name}, ${plural(newCount, "new title")} on ${server}`;
+  } else if (leavingSoon?.relevant > 0 && leavingSoon.items[0]?.badge) {
+    subject = `${name}, ${leavingSoon.items[0].title} is leaving ${server} soon`;
   } else {
     subject = `${name}, pick up where you left off`;
   }
@@ -433,6 +505,7 @@ export function composeNewsletter({
   if (movieTotal) summaryParts.push(plural(movieTotal, "new movie"));
   if (showTotal) summaryParts.push(plural(showTotal, "show", "shows") + " with new episodes");
   if (continueWatching) summaryParts.push(`${plural(continueWatching.items.length, "thing")} you're partway through`);
+  if (leavingSoon?.relevant > 0) summaryParts.push(`${plural(leavingSoon.relevant, "title")} of yours leaving soon`);
   const summary = summaryParts.length ? `${joinList(summaryParts)}.` : "";
 
   const sinceDays = Math.max(1, Math.round((now - since) / DAY_MS));
@@ -452,6 +525,7 @@ export function composeNewsletter({
     newMovies,
     newTv,
     continueWatching,
+    leavingSoon,
     stats: statsSection,
     requestUrl: config.seerrPublicUrl || null,
     isEmpty

@@ -139,6 +139,14 @@ export class KeelarrAppService {
     return this.newsletterService.unsubscribe(viewerId, token);
   }
 
+  async describeNewsletterPreferences(viewerId, token) {
+    return this.newsletterService.describePreferences(viewerId, token);
+  }
+
+  async saveNewsletterPreferences(viewerId, token, form) {
+    return this.newsletterService.savePreferences(viewerId, token, form);
+  }
+
   async describeSelfUpdate(context = {}) {
     return { ok: true, selfUpdate: await this.selfUpdateService.describeSelfUpdate(context) };
   }

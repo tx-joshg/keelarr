@@ -5443,6 +5443,7 @@ const NEWSLETTER_SECTIONS = [
   { id: "newMovies", label: "New movies", help: "Everything Radarr imported since their last email. Upgrades are left out." },
   { id: "newTv", label: "New on TV", help: "Grouped by show, shows they watch first." },
   { id: "continueWatching", label: "Continue watching", help: "What they started in the last 60 days and did not finish, and the next episode waiting." },
+  { id: "leavingSoon", label: "Leaving soon", help: "What Maintainerr will remove in the next few days: things they started or asked for first. Movies they finished are left out." },
   { id: "stats", label: "Their stats", help: "Hours watched in the last 90 days and all time. Only ever their own." }
 ];
 
@@ -5705,7 +5706,7 @@ function renderNewsletterViewers() {
     return `
       <tr>
         <td>${chosenMode ? `<input type="checkbox" aria-label="Send to ${escapeHtml(viewer.name)}" data-nl-viewer="${escapeHtml(viewer.id)}" ${chosen ? "checked" : ""} ${viewer.email ? "" : "disabled"}>` : ""}</td>
-        <td><strong>${escapeHtml(viewer.name)}</strong><div class="secondary-copy">${escapeHtml(viewer.email || "")}</div></td>
+        <td><strong>${escapeHtml(viewer.name)}</strong><div class="secondary-copy">${escapeHtml(viewer.email || "")}</div>${viewer.choices ? `<div class="secondary-copy">Their choice: ${escapeHtml(viewer.choices)}</div>` : ""}</td>
         <td>${escapeHtml(statusLabel[status] || status)}</td>
         <td class="secondary-copy">${escapeHtml(last)}</td>
         <td>
@@ -5730,7 +5731,7 @@ function renderNewsletterPreview() {
   const nl = newsletterUi();
 
   if (nl.previewLoading) {
-    return `<fieldset class="fieldset"><legend class="legend legend-secondary">Preview</legend><div class="manage-intro"><i class="fa-solid fa-spinner fa-spin"></i> Building the email from Tautulli, Radarr, Sonarr and Seerr.</div></fieldset>`;
+    return `<fieldset class="fieldset"><legend class="legend legend-secondary">Preview</legend><div class="manage-intro"><i class="fa-solid fa-spinner fa-spin"></i> Building the email from Tautulli, Radarr, Sonarr, Seerr and Maintainerr.</div></fieldset>`;
   }
 
   if (!nl.preview) {
@@ -5846,7 +5847,7 @@ function renderNewsletterView() {
         ${nlInput({ key: "serverName", label: "Server Name", placeholder: "Goble Family Plex", help: "Shown at the top of every email and in the subject." })}
         ${nlInput({ key: "accentColor", label: "Accent Colour", type: "color", help: "Buttons, badges and the stats chart." })}
         ${nlInput({ key: "adminNote", label: "Note From You", placeholder: "Holiday movies are in. Request anything.", help: "Optional. Shown under the greeting in every email until you clear it." })}
-        ${nlInput({ key: "publicUrl", label: "Keelarr Public URL", placeholder: "https://keelarr.example.com", help: "Where viewers can reach Keelarr, for the Unsubscribe link. That page is the only one open without your password, and it only works with a link signed for that viewer. Empty: the email asks them to reply instead." })}
+        ${nlInput({ key: "publicUrl", label: "Keelarr Public URL", placeholder: "https://keelarr.example.com", help: "Where viewers can reach Keelarr, for the \"Choose what you get\" and Unsubscribe links. Those two pages are the only ones open without your password, and each works only with a link signed for that one viewer. Empty: the email asks them to reply instead." })}
         ${nlInput({ key: "seerrPublicUrl", label: "Seerr Public URL", placeholder: "https://requests.example.com", help: "For the Request button, and as the link for titles Plex has not indexed yet." })}
       </fieldset>
 
@@ -5854,6 +5855,7 @@ function renderNewsletterView() {
         <legend class="legend legend-secondary">Sections</legend>
         ${NEWSLETTER_SECTIONS.map((section) => nlCheckbox({ id: `nl-section-${section.id}`, label: section.label, summary: "Include", help: section.help, checked: form.sections[section.id], attr: `data-nl-section="${section.id}"` })).join("")}
         ${nlInput({ key: "maxItems", label: "Titles Per Section", type: "number", help: "The most titles a section shows before saying how many more there are. 1 to 20." })}
+        ${nlInput({ key: "leavingSoonDays", label: "Leaving Soon Window", type: "number", help: "How many days ahead Leaving soon looks in Maintainerr's removal queue. 1 to 60." })}
         ${nlCheckbox({ id: "nl-skip", label: "Quiet Weeks", summary: "Skip viewers with nothing new", help: "When nothing arrived and they have nothing half-watched, they get no email. Their next one still covers everything since the last they got.", checked: form.skipEmpty, attr: 'data-nl-field="skipEmpty"' })}
       </fieldset>
 
@@ -5959,7 +5961,7 @@ appNode.addEventListener("change", (event) => {
     const key = target.dataset.nlField;
     const value = target.type === "checkbox"
       ? target.checked
-      : key === "day" || key === "smtpPort" || key === "maxItems" ? Number(target.value) : target.value;
+      : key === "day" || key === "smtpPort" || key === "maxItems" || key === "leavingSoonDays" ? Number(target.value) : target.value;
     setNewsletterField(key, value);
 
     // Typed fields were already stored as they were typed. Re-rendering on

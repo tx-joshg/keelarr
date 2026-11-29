@@ -1,20 +1,29 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { normalizeNewsletterConfig, findConfigProblems, defaultNewsletterConfig } from "../src/lib/newsletter/config.js";
+import {
+  configForViewer,
+  defaultNewsletterConfig,
+  findConfigProblems,
+  normalizeNewsletterConfig,
+  normalizeViewerPrefs,
+  viewerCadenceOptions
+} from "../src/lib/newsletter/config.js";
 import { decideNewsletterRun, describeNextNewsletter } from "../src/lib/newsletter/schedule.js";
-import { signViewerToken, verifyViewerToken, unsubscribeUrl } from "../src/lib/newsletter/tokens.js";
+import { preferencesUrl, signViewerToken, verifyViewerToken, unsubscribeUrl } from "../src/lib/newsletter/tokens.js";
 import {
   artworkUrl,
   buildArtIndex,
   findNextEpisode,
   normalizeEpisodeImports,
   normalizeHistory,
+  normalizeLeavingSoon,
   normalizeMovieImports,
   normalizeRecentlyAdded,
   normalizeTautulliUsers,
   normalizeWatchStats,
   parseTautulliConfig,
+  removingCollections,
   requestsByPlexUser,
   titleKey
 } from "../src/lib/newsletter/sources.js";
@@ -23,6 +32,7 @@ import {
   buildPlexIndex,
   composeNewsletter,
   describeEpisodes,
+  describeLeaving,
   findContinueWatching,
   plexUrl,
   viewerSince
@@ -591,4 +601,217 @@ test("security None never upgrades to STARTTLS", () => {
   assert.equal(options[0].ignoreTLS, true);
   assert.equal(options[1].ignoreTLS, false);
   assert.equal(options[1].requireTLS, true);
+});
+
+/* ------------------------------------------------------------- step 2 */
+
+test("a viewer may get it less often than the server sends it, never more", () => {
+  assert.deepEqual(viewerCadenceOptions("weekly"), ["weekly", "biweekly", "monthly"]);
+  assert.deepEqual(viewerCadenceOptions("biweekly"), ["biweekly", "monthly"]);
+  assert.deepEqual(viewerCadenceOptions("monthly"), ["monthly"]);
+
+  const biweekly = config({ cadence: "biweekly" });
+  assert.equal(normalizeViewerPrefs({ cadence: "weekly" }, biweekly).cadence, "", "more often than the server is refused");
+  assert.equal(normalizeViewerPrefs({ cadence: "monthly" }, biweekly).cadence, "monthly");
+  assert.equal(normalizeViewerPrefs({ cadence: "biweekly" }, biweekly).cadence, "", "the server's own cadence is stored as no choice");
+
+  // A viewer can turn a section off, never on.
+  const noStats = config({ sections: { stats: false } });
+  const mine = configForViewer(noStats, { sections: { stats: true, newTv: false } });
+  assert.equal(mine.sections.stats, false);
+  assert.equal(mine.sections.newTv, false);
+  assert.equal(mine.sections.newMovies, true);
+});
+
+function leavingFixture() {
+  const collections = removingCollections([
+    { id: 1, title: "Old movies", type: "movie", isActive: true, arrAction: 0, deleteAfterDays: 30 },
+    { id: 2, title: "Stale shows", type: "show", isActive: true, arrAction: 1, deleteAfterDays: 10 },
+    { id: 3, title: "Only unmonitor", type: "movie", isActive: true, arrAction: 3, deleteAfterDays: 5 },
+    { id: 4, title: "No timer", type: "movie", isActive: true, arrAction: 0, deleteAfterDays: null },
+    { id: 5, title: "Off", type: "movie", isActive: false, arrAction: 0, deleteAfterDays: 1 }
+  ]);
+  const at = (daysAgo) => new Date(SUNDAY_0905 - daysAgo * DAY).toISOString();
+  const mediaByCollection = new Map([
+    [1, [
+      { mediaServerId: "100", tmdbId: 600, addDate: at(25) }, // The Quiet Year: leaves in 5 days
+      { mediaServerId: "101", tmdbId: 601, addDate: at(28) }, // Dust Road: leaves in 2 days
+      { mediaServerId: "102", tmdbId: 602, addDate: at(1) }, // Far off: 29 days
+      { mediaServerId: "103", tmdbId: 999, addDate: at(29) } // Radarr does not know it
+    ]],
+    [2, [{ mediaServerId: "300", tvdbId: 77, addDate: at(4) }]] // Copperline: 6 days
+  ]);
+  return normalizeLeavingSoon({
+    collections,
+    mediaByCollection,
+    movies: [
+      { id: 1, title: "The Quiet Year", year: 2025, tmdbId: 600, images: poster("qy") },
+      { id: 2, title: "Dust Road", year: 2019, tmdbId: 601, images: [] },
+      { id: 3, title: "Far Off", year: 2020, tmdbId: 602, images: [] }
+    ],
+    series: [{ id: 9, title: "Copperline", tvdbId: 77, images: poster("cl") }],
+    now: SUNDAY_0905,
+    windowDays: 14
+  });
+}
+
+test("leaving soon reads only collections that remove files on a known day", () => {
+  const leaving = leavingFixture();
+
+  assert.deepEqual(leaving.map((item) => item.title), ["Dust Road", "The Quiet Year", "Copperline"]);
+  assert.equal(leaving[0].ratingKey, "101");
+  assert.equal(leaving[2].scope, "show");
+  assert.equal(describeLeaving(leaving[0].leavesAt, SUNDAY_0905), "Leaves in 2 days");
+  assert.equal(describeLeaving(SUNDAY_0905 + 3600_000, SUNDAY_0905), "Leaves tomorrow");
+  assert.equal(describeLeaving(SUNDAY_0905 - DAY, SUNDAY_0905), "Leaves today");
+});
+
+test("leaving soon puts what they started first, and leaves out what they finished", () => {
+  const leaving = leavingFixture();
+  const base = sampleInputs();
+  const model = composeNewsletter({ ...base, leaving });
+
+  // Sam is 55% through The Quiet Year and has never touched Dust Road.
+  assert.deepEqual(model.leavingSoon.items.map((item) => [item.title, item.badge]), [
+    ["The Quiet Year", "You started this"],
+    ["Dust Road", null],
+    ["Copperline", null]
+  ]);
+  assert.equal(model.leavingSoon.items[0].url, plexUrl("abc123", "100"));
+  assert.equal(model.leavingSoon.relevant, 1);
+
+  const finished = normalizeHistory({ data: [historyRow({ percent_complete: 100, watched_status: 1 })] });
+  const after = composeNewsletter({ ...base, history: finished, leaving });
+  assert.ok(!after.leavingSoon.items.some((item) => item.title === "The Quiet Year"));
+
+  // Finished long ago, outside the 90 days the rest of the email reads.
+  const old = normalizeHistory({ data: [historyRow({ percent_complete: 100, watched_status: 1, date: Math.floor((SUNDAY_0905 - 400 * DAY) / 1000) })] });
+  assert.ok(!composeNewsletter({ ...base, movieHistory: old, leaving }).leavingSoon.items.some((item) => item.title === "The Quiet Year"));
+
+  // Finishing a different movie of the same name hides nothing.
+  const otherDune = normalizeHistory({ data: [historyRow({ rating_key: "999", year: 1984, percent_complete: 100, watched_status: 1 })] });
+  assert.ok(composeNewsletter({ ...base, history: otherDune, leaving }).leavingSoon.items.some((item) => item.title === "The Quiet Year"));
+
+  // A stranger's movie leaving is not reason enough to send an email.
+  const quiet = composeNewsletter({ ...base, movies: [], shows: [], history: [], upNext: [], leaving });
+  assert.equal(quiet.isEmpty, true);
+
+  const off = composeNewsletter({ ...base, leaving, config: configForViewer(base.config, { sections: { leavingSoon: false } }) });
+  assert.equal(off.leavingSoon, null);
+});
+
+test("every email links to the viewer's own preferences page", () => {
+  const model = composeNewsletter(sampleInputs());
+  const prefs = preferencesUrl("https://keelarr.example.com", "k".repeat(64), "11");
+  const html = renderNewsletterHtml(model, { preferencesUrl: prefs, unsubscribeUrl: "https://keelarr.example.com/newsletter/unsubscribe?u=11&t=x" });
+
+  assert.match(prefs, /\/newsletter\/preferences\?u=11&t=/);
+  assert.notEqual(new URL(prefs).searchParams.get("t"), signViewerToken("k".repeat(64), "unsubscribe", "11"), "a preferences link is not an unsubscribe link");
+  assert.ok(html.includes("Choose what you get"));
+  assert.ok(renderNewsletterText(model, { preferencesUrl: prefs }).includes(`Choose what you get: ${prefs}`));
+});
+
+test("a viewer's choices are saved only with their own link, and only within what is allowed", async () => {
+  const { service, state } = stubService();
+  const token = signViewerToken("s".repeat(64), "preferences", "11");
+
+  assert.equal((await service.savePreferences("11", "forged", { cadence: "monthly" })).ok, false);
+  assert.equal(await service.describePreferences("11", signViewerToken("s".repeat(64), "unsubscribe", "11")), null);
+
+  const view = await service.describePreferences("11", token);
+  assert.equal(view.subscribed, true);
+  assert.deepEqual(view.cadenceOptions, ["weekly", "biweekly", "monthly"]);
+  assert.ok(view.sections.some((section) => section.id === "leavingSoon"));
+
+  await service.savePreferences("11", token, { subscribed: "on", cadence: "biweekly", sections: ["hero", "newMovies", "newTv"] });
+  assert.equal(state().users["11"].prefs.cadence, "biweekly");
+  assert.equal(state().users["11"].prefs.sections.stats, false);
+  assert.equal(state().users["11"].unsubscribedAt, undefined);
+
+  const listed = service.describeViewer({ id: "11", name: "Sam", email: "sam@example.com" }, config({ recipients: ["11"] }), state());
+  assert.match(listed.choices, /Every two weeks/);
+  assert.match(listed.choices, /No Continue watching, Leaving soon, Your watching stats/);
+
+  await service.savePreferences("11", token, { cadence: "biweekly" });
+  assert.ok(state().users["11"].unsubscribedAt, "leaving the box unticked unsubscribes");
+  assert.equal(state().users["11"].prefs.sections.stats, false, "and keeps the rest of their choices");
+
+  await service.savePreferences("11", token, { subscribed: "on" });
+  assert.equal(state().users["11"].unsubscribedAt, undefined, "and ticking it again turns it back on");
+});
+
+test("a scheduled run holds a viewer who chose every two weeks until it is their turn", async () => {
+  const lastWeek = new Date(SUNDAY_0905 - 7 * DAY).toISOString();
+  const { service, sent, state } = stubService({ state: { users: { 11: { lastSentAt: lastWeek, prefs: { cadence: "biweekly" } } } } });
+
+  const scheduled = service.startSend({ trigger: "scheduled" });
+  await service.jobs.settled(scheduled.id);
+  assert.deepEqual(sent, []);
+  assert.match(state().users["11"].lastResult.reason, /every two weeks/);
+  assert.equal(state().users["11"].lastSentAt, lastWeek);
+
+  // Send Now is the operator's own call, and goes out regardless.
+  const manual = service.startSend({ trigger: "manual" });
+  await service.jobs.settled(manual.id);
+  assert.deepEqual(sent.map((message) => message.to), ["sam@example.com"]);
+});
+
+test("the preferences page opens only with a good link and saves on POST", async () => {
+  const { createHttpApp } = await import("../src/create-http-app.js");
+  const saved = [];
+  const view = { server: "Goble Plex", accent: "#e3263b", subscribed: true, serverCadence: "weekly", cadence: "weekly", cadenceOptions: ["weekly", "biweekly", "monthly"], sections: [{ id: "stats", label: "Your watching stats", on: true }] };
+  const keelarrApp = {
+    describeNewsletterPreferences: async (id, token) => (id === "11" && token === "good" ? view : null),
+    saveNewsletterPreferences: async (id, token, form) => {
+      if (id !== "11" || token !== "good") return { ok: false };
+      saved.push(form);
+      return { ok: true };
+    }
+  };
+  const app = createHttpApp({ publicDir: new URL("../public", import.meta.url).pathname, keelarrApp, readAuthImpl: async () => ({ hash: "x", salt: "y", secret: "z" }) });
+  const server = await new Promise((resolve) => { const s = app.listen(0, "127.0.0.1", () => resolve(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+
+  try {
+    assert.equal((await fetch(`${base}/newsletter/preferences?u=11&t=bad`)).status, 404);
+
+    const page = await fetch(`${base}/newsletter/preferences?u=11&t=good`);
+    const html = await page.text();
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
+    assert.match(html, /Every two weeks/);
+    assert.match(html, /name="sections" value="stats"/);
+    assert.deepEqual(saved, []);
+
+    const post = await fetch(`${base}/newsletter/preferences?u=11&t=good`, {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: "subscribed=on&cadence=monthly&sections=stats"
+    });
+    assert.equal(post.status, 200);
+    assert.match(await post.text(), /Saved\./);
+    assert.deepEqual(saved, [{ subscribed: "on", cadence: "monthly", sections: "stats" }]);
+
+    const forged = await fetch(`${base}/newsletter/preferences?u=11&t=bad`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: "cadence=monthly" });
+    assert.equal(forged.status, 404);
+    assert.equal(saved.length, 1);
+
+    // The app's own files are revalidated, so a new release shows at once.
+    assert.equal((await fetch(`${base}/app.js`)).headers.get("cache-control"), "no-cache");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("a viewer's opt-out survives the operator hiding that section for a while", async () => {
+  const overrides = {};
+  const { service, state } = stubService({ configOverrides: overrides });
+  const token = signViewerToken("s".repeat(64), "preferences", "11");
+
+  await service.savePreferences("11", token, { subscribed: "on", sections: ["hero", "newMovies", "newTv", "continueWatching", "leavingSoon"] });
+  assert.equal(state().users["11"].prefs.sections.stats, false);
+
+  overrides.sections = { stats: false };
+  await service.savePreferences("11", token, { subscribed: "on", cadence: "monthly", sections: ["hero", "newMovies", "newTv", "continueWatching", "leavingSoon"] });
+  assert.equal(state().users["11"].prefs.sections.stats, false);
 });

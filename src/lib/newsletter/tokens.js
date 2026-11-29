@@ -31,3 +31,21 @@ export function unsubscribeUrl(publicUrl, signingKey, viewerId) {
   const params = new URLSearchParams({ u: viewerId, t: signViewerToken(signingKey, "unsubscribe", viewerId) });
   return `${publicUrl}/newsletter/unsubscribe?${params}`;
 }
+
+/**
+ * The viewer's own preferences page. A different purpose from unsubscribe, so
+ * a forwarded unsubscribe link cannot open someone's preferences, nor the
+ * reverse.
+ */
+export function preferencesUrl(publicUrl, signingKey, viewerId) {
+  if (!publicUrl) {
+    return null;
+  }
+
+  return `${publicUrl}${preferencesPath(signingKey, viewerId)}`;
+}
+
+export function preferencesPath(signingKey, viewerId) {
+  const params = new URLSearchParams({ u: viewerId, t: signViewerToken(signingKey, "preferences", viewerId) });
+  return `/newsletter/preferences?${params}`;
+}
