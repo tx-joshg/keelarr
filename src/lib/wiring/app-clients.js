@@ -515,3 +515,115 @@ export const seerrApi = {
   createServer: (base, key, kind, body) =>
     seerrRequest(base, key, `/api/v1/settings/${kind}`, { method: "POST", body, timeoutMs: 25_000 })
 };
+
+/**
+ * Maintainerr's settings API.
+ *
+ * It has no authentication of its own — its source says so beside the URL
+ * schema, and the operator is expected to put it behind a proxy. So no key is
+ * read or sent; Keelarr reaches it on the shared network the same way it
+ * reaches everything else.
+ *
+ * Its failure shape is unusual: a connection test that fails is still a 200,
+ * carrying `{ status: "NOK", message }`. Reading only the HTTP status would
+ * report every failed test as a pass, so `status` is what decides here.
+ */
+async function maintainerrRequest(baseUrl, path, { method = "GET", body = null, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  try {
+    const response = await fetch(`${String(baseUrl).replace(/\/+$/, "")}${path}`, {
+      method,
+      headers: {
+        Accept: "application/json",
+        ...(body ? { "Content-Type": "application/json" } : {})
+      },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+
+    const text = await response.text();
+    let payload = null;
+
+    try {
+      payload = text ? JSON.parse(text) : null;
+    } catch {
+      payload = null;
+    }
+
+    if (!response.ok) {
+      // NestJS validation errors carry an array of messages; anything else a
+      // single one. Neither echoes the submitted API key back.
+      const message = Array.isArray(payload?.message) ? payload.message.join(" ") : payload?.message;
+      return {
+        ok: false,
+        status: response.status,
+        data: null,
+        error: message || `Maintainerr answered ${response.status}.`
+      };
+    }
+
+    if (payload && typeof payload === "object" && payload.status === "NOK") {
+      return {
+        ok: false,
+        status: response.status,
+        data: null,
+        error: payload.message && payload.message !== "Failure" && payload.message !== "Failed"
+          ? payload.message
+          : "Maintainerr refused the change."
+      };
+    }
+
+    return { ok: true, status: response.status, data: payload, error: null };
+  } catch (error) {
+    const reason = error.name === "TimeoutError" ? `No answer within ${timeoutMs / 1000}s.` : error.message;
+    return { ok: false, status: null, data: null, error: reason };
+  }
+}
+
+/**
+ * The apps Maintainerr can be pointed at, and how it stores each one.
+ *
+ * Radarr and Sonarr are lists — Maintainerr holds several of each, identified
+ * by URL. Seerr is a single block in its main settings. Tautulli and Ombi are
+ * absent only because Keelarr does not read their API keys.
+ */
+const MAINTAINERR_TARGETS = Object.freeze({
+  radarr: { kind: "radarr", shape: "list" },
+  sonarr: { kind: "sonarr", shape: "list" },
+  seerr: { kind: "seerr", shape: "single" }
+});
+
+export function maintainerrTarget(serviceId) {
+  return MAINTAINERR_TARGETS[serviceId] || null;
+}
+
+export const maintainerrApi = {
+  /**
+   * What Maintainerr has for one target, always as a list so the caller
+   * reconciles one shape. A single block with no URL is an empty list.
+   */
+  list: async (base, kind) => {
+    const result = await maintainerrRequest(base, `/api/settings/${kind}`);
+
+    if (!result.ok) {
+      return result;
+    }
+
+    if (Array.isArray(result.data)) {
+      return { ok: true, data: result.data, error: null };
+    }
+
+    return { ok: true, data: result.data?.url ? [result.data] : [], error: null };
+  },
+
+  /** Whether a media server is connected — the step only the operator can do. */
+  mediaServerReady: async (base) => {
+    const result = await maintainerrRequest(base, "/api/settings/test/setup");
+    return result.ok ? result.data === true : null;
+  },
+
+  test: (base, kind, body) =>
+    maintainerrRequest(base, `/api/settings/test/${kind}`, { method: "POST", body, timeoutMs: 30_000 }),
+
+  save: (base, kind, body) =>
+    maintainerrRequest(base, `/api/settings/${kind}`, { method: "POST", body, timeoutMs: 20_000 })
+};
