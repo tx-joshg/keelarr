@@ -1153,6 +1153,12 @@ function renderSidebarNav() {
       badge: ""
     },
     {
+      id: "newsletter",
+      label: "Newsletter",
+      icon: "fa-solid fa-envelope-open-text",
+      badge: ""
+    },
+    {
       id: "settings",
       label: "Settings",
       icon: "fa-solid fa-gears",
@@ -1225,6 +1231,12 @@ function toolbarButtons() {
       { action: "scan-docker", icon: "fa-brands fa-docker", label: "Scan Docker" },
       { action: "preview-draft", icon: "fa-solid fa-file-code", label: "Preview Draft" }
     ];
+  }
+
+  // The newsletter page has its own Save at the bottom; the Settings buttons
+  // here would save the other form.
+  if (ui.view === "newsletter") {
+    return [];
   }
 
   if (ui.view === "activity") {
@@ -2274,6 +2286,7 @@ const JOB_KIND_LABELS = {
   "upgrade-all": "Upgrade All",
   "cutover-revert": "Revert",
   wiring: "Wiring",
+  newsletter: "Newsletter",
   cutover: "Cutover"
 };
 
@@ -2699,6 +2712,10 @@ function renderCurrentView() {
 
   if (ui.view === "activity") {
     return renderActivityView();
+  }
+
+  if (ui.view === "newsletter") {
+    return renderNewsletterView();
   }
 
   return renderSettingsView();
@@ -5410,6 +5427,541 @@ appNode.addEventListener("keydown", (event) => {
   if (event.key === "Enter" && event.target.dataset?.cutoverInput) {
     event.preventDefault();
     submitCutoverDialog().catch(showError);
+  }
+});
+
+/* ---------------------------------------------------------------- Newsletter
+ *
+ * Its own page rather than a fieldset in Settings: it has its own save, its
+ * own secrets, and a preview too wide to sit in a form column. Form state is
+ * kept apart from state.settings so saving one never sends the other.
+ */
+
+const NEWSLETTER_WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+const NEWSLETTER_SECTIONS = [
+  { id: "hero", label: "Top pick", help: "One title, large: a request that arrived, a show they watch, or the newest movie." },
+  { id: "newMovies", label: "New movies", help: "Everything Radarr imported since their last email. Upgrades are left out." },
+  { id: "newTv", label: "New on TV", help: "Grouped by show, shows they watch first." },
+  { id: "continueWatching", label: "Continue watching", help: "What they started in the last 60 days and did not finish, and the next episode waiting." },
+  { id: "stats", label: "Their stats", help: "Hours watched in the last 90 days and all time. Only ever their own." }
+];
+
+function newsletterUi() {
+  if (!ui.newsletter) {
+    ui.newsletter = {
+      loading: false,
+      data: null,
+      form: null,
+      password: "",
+      clearPassword: false,
+      dirty: false,
+      viewers: null,
+      viewersLoading: false,
+      viewersError: null,
+      viewersWarnings: [],
+      preview: null,
+      previewLoading: false,
+      testTo: "",
+      verify: null
+    };
+  }
+
+  return ui.newsletter;
+}
+
+async function loadNewsletter() {
+  const nl = newsletterUi();
+  nl.loading = true;
+  nl.loadError = null;
+  render();
+
+  try {
+    const data = await request("/api/newsletter");
+    nl.data = data;
+    nl.form = structuredClone(data.config);
+    nl.dirty = false;
+    nl.password = "";
+    nl.clearPassword = false;
+  } finally {
+    nl.loading = false;
+    render();
+  }
+}
+
+async function loadNewsletterViewers() {
+  const nl = newsletterUi();
+  nl.viewersLoading = true;
+  nl.viewersError = null;
+  render();
+
+  try {
+    const data = await request("/api/newsletter/viewers");
+    nl.viewers = data.viewers;
+    nl.viewersWarnings = data.warnings || [];
+  } catch (error) {
+    nl.viewersError = error.message;
+  } finally {
+    nl.viewersLoading = false;
+    render();
+  }
+}
+
+async function saveNewsletter() {
+  const nl = newsletterUi();
+  const data = await request("/api/newsletter", {
+    method: "POST",
+    body: JSON.stringify({
+      config: nl.form,
+      ...(nl.password ? { smtpPassword: nl.password } : {}),
+      ...(nl.clearPassword ? { clearSmtpPassword: true } : {})
+    })
+  });
+  nl.data = data;
+  nl.form = structuredClone(data.config);
+  nl.dirty = false;
+  nl.password = "";
+  nl.clearPassword = false;
+
+  if (nl.viewers) {
+    await loadNewsletterViewers();
+  }
+
+  showToast(data.config.enabled ? "Newsletter saved. Sending is on." : "Newsletter saved.", "success");
+}
+
+async function runNewsletterAction(action, dataset) {
+  const nl = newsletterUi();
+
+  if (action === "save") {
+    await runBusy("Saving the newsletter", saveNewsletter);
+    return;
+  }
+
+  if (action === "reload") {
+    await loadNewsletter().catch((error) => {
+      nl.loadError = error.message;
+      render();
+    });
+    return;
+  }
+
+  if (nl.dirty && ["verify", "test", "send"].includes(action)) {
+    showToast("Save your changes first, so this uses them.", "error");
+    return;
+  }
+
+  if (action === "verify") {
+    nl.verify = null;
+    const data = await runBusy("Connecting to the mail server", () => request("/api/newsletter/verify", { method: "POST", body: "{}" }));
+    nl.verify = data;
+    render();
+    return;
+  }
+
+  if (action === "viewers") {
+    await loadNewsletterViewers();
+    return;
+  }
+
+  if (action === "preview") {
+    nl.preview = null;
+    nl.previewLoading = true;
+    render();
+
+    try {
+      nl.preview = await request(`/api/newsletter/preview/${encodeURIComponent(dataset.viewerId)}`);
+    } finally {
+      nl.previewLoading = false;
+      render();
+    }
+    return;
+  }
+
+  if (action === "close-preview") {
+    nl.preview = null;
+    render();
+    return;
+  }
+
+  if (action === "test") {
+    const data = await runBusy("Sending a test email", () => request("/api/newsletter/test", {
+      method: "POST",
+      body: JSON.stringify({ viewerId: nl.preview?.viewer?.id, to: nl.testTo })
+    }));
+    showToast(data.message, "success");
+    return;
+  }
+
+  if (action === "send") {
+    const included = (nl.viewers || []).filter((viewer) => viewer.status === "included").length;
+    const data = await request("/api/newsletter/send", { method: "POST", body: "{}" });
+    ui.job = data.job;
+    showToast(nl.viewers ? `Sending to ${included} viewer${included === 1 ? "" : "s"}.` : "Sending.", "info");
+    await pollJob(data.job.id);
+    await loadNewsletter();
+    if (nl.viewers) await loadNewsletterViewers();
+    return;
+  }
+
+  if (action === "resubscribe") {
+    await request(`/api/newsletter/viewers/${encodeURIComponent(dataset.viewerId)}/resubscribe`, { method: "POST", body: "{}" });
+    await loadNewsletterViewers();
+    showToast("They'll get the next newsletter.", "success");
+  }
+}
+
+function setNewsletterField(key, value) {
+  const nl = newsletterUi();
+  nl.form = { ...nl.form, [key]: value };
+  nl.dirty = true;
+}
+
+function nlInput({ key, label, help, type = "text", placeholder = "", value = null }) {
+  const nl = newsletterUi();
+  const current = value ?? nl.form?.[key] ?? "";
+
+  return `
+    <div class="form-row">
+      <label class="form-label" for="nl-${escapeHtml(key)}">${escapeHtml(label)}</label>
+      <div class="form-input-wrap">
+        <div class="text-input-shell">
+          <input id="nl-${escapeHtml(key)}" class="text-input" type="${escapeHtml(type)}" data-nl-field="${escapeHtml(key)}" value="${escapeHtml(current)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off">
+        </div>
+        ${help ? `<div class="help-text">${escapeHtml(help)}</div>` : ""}
+      </div>
+    </div>
+  `;
+}
+
+function nlSelect({ key, label, help, options }) {
+  const nl = newsletterUi();
+  const current = String(nl.form?.[key] ?? "");
+
+  return `
+    <div class="form-row">
+      <label class="form-label" for="nl-${escapeHtml(key)}">${escapeHtml(label)}</label>
+      <div class="form-input-wrap">
+        <select id="nl-${escapeHtml(key)}" class="text-input" data-nl-field="${escapeHtml(key)}">
+          ${options.map((option) => `<option value="${escapeHtml(option.value)}" ${String(option.value) === current ? "selected" : ""}>${escapeHtml(option.label)}</option>`).join("")}
+        </select>
+        ${help ? `<div class="help-text">${escapeHtml(help)}</div>` : ""}
+      </div>
+    </div>
+  `;
+}
+
+function nlCheckbox({ id, label, summary, help, checked, attr }) {
+  return renderCheckboxRow({ id, label, summary, help, checked, attr });
+}
+
+function describeNewsletterStatus(data) {
+  if (!data.config.enabled) {
+    return { tone: "info", text: "Sending is off. Set it up below, preview it, then turn it on." };
+  }
+
+  if (data.problems.length) {
+    return { tone: "warning", text: `Sending is on but cannot go out yet. ${data.problems.join(" ")}` };
+  }
+
+  return {
+    tone: "good",
+    text: data.nextRunAt ? `Next newsletter ${formatInZone(data.nextRunAt, data.tz)}.` : "Sending is on."
+  };
+}
+
+function renderNewsletterViewers() {
+  const nl = newsletterUi();
+  const chosenMode = nl.form.recipientMode === "chosen";
+
+  if (!nl.viewers) {
+    return `
+      <div class="manage-intro">Viewers come from Tautulli: every Plex account on your server that has an email address.</div>
+      ${nl.viewersError ? `<div class="help-text help-text-warning">${escapeHtml(nl.viewersError)}</div>` : ""}
+      <div class="action-row"><button type="button" class="button-default" data-nl-action="viewers" ${nl.viewersLoading ? "disabled" : ""}>${nl.viewersLoading ? "Loading viewers" : "Load viewers"}</button></div>
+    `;
+  }
+
+  const statusLabel = {
+    included: "Gets it",
+    "not-chosen": "Not chosen",
+    "no-email": "No email in Plex",
+    unsubscribed: "Unsubscribed"
+  };
+
+  const rows = nl.viewers.map((viewer) => {
+    const chosen = chosenMode ? nl.form.recipients.includes(viewer.id) : true;
+    const status = viewer.status === "not-chosen" || viewer.status === "included"
+      ? (chosen && viewer.email ? "included" : "not-chosen")
+      : viewer.status;
+    const last = viewer.lastResult
+      ? `${viewer.lastResult.outcome === "sent" ? "Sent" : viewer.lastResult.outcome === "skipped" ? "Skipped" : "Failed"} ${formatRelative(viewer.lastResult.at)}${viewer.lastResult.reason ? `: ${viewer.lastResult.reason}` : ""}`
+      : "Never";
+
+    return `
+      <tr>
+        <td>${chosenMode ? `<input type="checkbox" aria-label="Send to ${escapeHtml(viewer.name)}" data-nl-viewer="${escapeHtml(viewer.id)}" ${chosen ? "checked" : ""} ${viewer.email ? "" : "disabled"}>` : ""}</td>
+        <td><strong>${escapeHtml(viewer.name)}</strong><div class="secondary-copy">${escapeHtml(viewer.email || "")}</div></td>
+        <td>${escapeHtml(statusLabel[status] || status)}</td>
+        <td class="secondary-copy">${escapeHtml(last)}</td>
+        <td>
+          <button type="button" class="button-default" data-nl-action="preview" data-viewer-id="${escapeHtml(viewer.id)}">Preview</button>
+          ${viewer.status === "unsubscribed" ? `<button type="button" class="button-default" data-nl-action="resubscribe" data-viewer-id="${escapeHtml(viewer.id)}">Put back</button>` : ""}
+        </td>
+      </tr>
+    `;
+  }).join("");
+
+  return `
+    ${nl.viewersWarnings.length ? `<div class="help-text help-text-warning">${escapeHtml(nl.viewersWarnings.join(" "))}</div>` : ""}
+    <table class="table-view">
+      <thead><tr><th style="width:34px;"></th><th>Viewer</th><th style="width:150px;">Status</th><th>Last email</th><th style="width:200px;"></th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="5" class="secondary-copy">Tautulli lists no Plex accounts.</td></tr>`}</tbody>
+    </table>
+    ${chosenMode && nl.dirty ? `<div class="help-text">Save to keep your choice of viewers.</div>` : ""}
+  `;
+}
+
+function renderNewsletterPreview() {
+  const nl = newsletterUi();
+
+  if (nl.previewLoading) {
+    return `<fieldset class="fieldset"><legend class="legend legend-secondary">Preview</legend><div class="manage-intro"><i class="fa-solid fa-spinner fa-spin"></i> Building the email from Tautulli, Radarr, Sonarr and Seerr.</div></fieldset>`;
+  }
+
+  if (!nl.preview) {
+    return "";
+  }
+
+  const preview = nl.preview;
+
+  return `
+    <fieldset class="fieldset">
+      <legend class="legend legend-secondary">Preview for ${escapeHtml(preview.viewer.name)}</legend>
+      <div class="manage-intro"><strong>Subject:</strong> ${escapeHtml(preview.subject)}</div>
+      ${preview.isEmpty ? `<div class="help-text help-text-warning">There is nothing new for them right now${nl.form.skipEmpty ? ", so a scheduled send would skip them" : ""}.</div>` : ""}
+      ${preview.warnings?.length ? `<div class="help-text help-text-warning">${escapeHtml(preview.warnings.join(" "))}</div>` : ""}
+      <iframe class="newsletter-preview" title="Email preview" sandbox="" srcdoc="${escapeHtml(preview.html)}"></iframe>
+      <div class="action-row">
+        <div class="text-input-shell newsletter-test-to">
+          <input class="text-input" type="email" data-nl-test-to value="${escapeHtml(nl.testTo)}" placeholder="${escapeHtml(nl.form.replyTo || nl.form.fromAddress || "you@example.com")}" aria-label="Send the test to">
+        </div>
+        <button type="button" class="button-default" data-nl-action="test">Send this to me</button>
+        <button type="button" class="button-default" data-nl-action="close-preview">Close preview</button>
+      </div>
+    </fieldset>
+  `;
+}
+
+function renderNewsletterView() {
+  const nl = newsletterUi();
+
+  if (!nl.data) {
+    // Fetched after this render, not inside it: loading renders too.
+    if (!nl.loading) {
+      nl.loading = true;
+      queueMicrotask(() => loadNewsletter().catch((error) => {
+        nl.loading = false;
+        nl.loadError = error.message;
+        render();
+      }));
+    }
+
+    if (nl.loadError) {
+      return `<div data-screen-label="Newsletter"><div class="help-text help-text-warning">${escapeHtml(nl.loadError)}</div><div class="action-row"><button type="button" class="button-default" data-nl-action="reload">Try again</button></div></div>`;
+    }
+
+    return `<div data-screen-label="Newsletter"><div class="manage-intro"><i class="fa-solid fa-spinner fa-spin"></i> Loading the newsletter settings.</div></div>`;
+  }
+
+  const form = nl.form;
+  const status = describeNewsletterStatus(nl.data);
+  const time = parseClockValue(form.time);
+  const hours = Array.from({ length: 24 }, (_, hour) => hour);
+  const minutes = [0, 15, 30, 45].includes(time.minute) ? [0, 15, 30, 45] : [0, 15, 30, 45, time.minute].sort((a, b) => a - b);
+  const option = (values, current) => values.map((value) => `<option value="${value}" ${value === current ? "selected" : ""}>${String(value).padStart(2, "0")}</option>`).join("");
+  const passwordNote = nl.data.password.source === "environment"
+    ? "Set by KEELARR_SMTP_PASSWORD in the controller's environment, which wins over anything typed here."
+    : nl.data.password.set
+      ? "Saved. Leave empty to keep it. For Gmail, use an app password, not your account password."
+      : "Stored in Keelarr's data folder, readable only by Keelarr, and never sent back to this page. For Gmail, use an app password.";
+
+  return `
+    <div data-screen-label="Newsletter">
+      <div class="result-panel ${status.tone === "warning" ? "result-panel-danger" : "result-panel-info"}">
+        <div class="result-panel-title">Newsletter</div>
+        <div class="result-panel-copy">${escapeHtml(status.text)} Each viewer gets their own email: what arrived since their last one, what they left half-watched, and their own watch time.</div>
+        ${nl.data.tautulliSelected ? "" : `<div class="result-panel-copy">The newsletter reads Plex through Tautulli, and Tautulli is not in your stack yet.</div>`}
+      </div>
+
+      <fieldset class="fieldset">
+        <legend class="legend legend-secondary">Schedule</legend>
+        ${nlCheckbox({ id: "nl-enabled", label: "Sending", summary: "Send the newsletter on a schedule", help: "Off until you turn it on. Send Now works either way.", checked: form.enabled, attr: 'data-nl-field="enabled"' })}
+        ${nlSelect({ key: "cadence", label: "How Often", options: [{ value: "weekly", label: "Every week" }, { value: "biweekly", label: "Every two weeks" }, { value: "monthly", label: "Once a month (first of that weekday)" }] })}
+        ${nlSelect({ key: "day", label: "Day", options: NEWSLETTER_WEEKDAYS.map((label, value) => ({ value, label })) })}
+        <div class="form-row">
+          <label class="form-label" for="nl-hour">Time</label>
+          <div class="form-input-wrap">
+            <div class="text-input-shell time-shell">
+              <select id="nl-hour" class="text-input time-select" data-nl-time="hour" aria-label="Hour">${option(hours, time.hour)}</select>
+              <span class="time-separator" aria-hidden="true">:</span>
+              <select id="nl-minute" class="text-input time-select" data-nl-time="minute" aria-label="Minute">${option(minutes, time.minute)}</select>
+            </div>
+            <div class="help-text">In ${escapeHtml(nl.data.tz)}, the timezone in Settings.</div>
+          </div>
+        </div>
+      </fieldset>
+
+      <fieldset class="fieldset">
+        <legend class="legend legend-secondary">Sender</legend>
+        ${nlInput({ key: "fromName", label: "From Name", placeholder: "Goble Family Plex" })}
+        ${nlInput({ key: "fromAddress", label: "From Address", placeholder: "plex@example.com", help: "Must be an address your mail server lets you send as." })}
+        ${nlInput({ key: "replyTo", label: "Reply-To", placeholder: "you@example.com", help: "Where replies go. Also where tests are sent unless you say otherwise." })}
+        ${nlInput({ key: "smtpHost", label: "SMTP Server", placeholder: "smtp.gmail.com" })}
+        ${nlInput({ key: "smtpPort", label: "Port", placeholder: "587", type: "number" })}
+        ${nlSelect({ key: "smtpSecurity", label: "Security", options: [{ value: "starttls", label: "STARTTLS (usually port 587)" }, { value: "tls", label: "TLS (usually port 465)" }, { value: "none", label: "None (local relay only)" }] })}
+        ${nlInput({ key: "smtpUser", label: "Username", placeholder: "you@gmail.com" })}
+        <div class="form-row">
+          <label class="form-label" for="nl-password">Password</label>
+          <div class="form-input-wrap">
+            <div class="text-input-shell">
+              <input id="nl-password" class="text-input" type="password" data-nl-password value="${escapeHtml(nl.password)}" placeholder="${nl.data.password.set ? "Saved" : ""}" autocomplete="new-password" ${nl.data.password.source === "environment" ? "disabled" : ""}>
+            </div>
+            <div class="help-text">${escapeHtml(passwordNote)}</div>
+          </div>
+        </div>
+        <div class="action-row">
+          <button type="button" class="button-default" data-nl-action="verify">Test Connection</button>
+          ${nl.verify ? `<span class="action-hint">${escapeHtml(nl.verify.ok ? nl.verify.message : nl.verify.error)}</span>` : ""}
+        </div>
+      </fieldset>
+
+      <fieldset class="fieldset">
+        <legend class="legend legend-secondary">Look And Links</legend>
+        ${nlInput({ key: "serverName", label: "Server Name", placeholder: "Goble Family Plex", help: "Shown at the top of every email and in the subject." })}
+        ${nlInput({ key: "accentColor", label: "Accent Colour", type: "color", help: "Buttons, badges and the stats chart." })}
+        ${nlInput({ key: "adminNote", label: "Note From You", placeholder: "Holiday movies are in. Request anything.", help: "Optional. Shown under the greeting in every email until you clear it." })}
+        ${nlInput({ key: "publicUrl", label: "Keelarr Public URL", placeholder: "https://keelarr.example.com", help: "Where viewers can reach Keelarr, for the Unsubscribe link. That page is the only one open without your password, and it only works with a link signed for that viewer. Empty: the email asks them to reply instead." })}
+        ${nlInput({ key: "seerrPublicUrl", label: "Seerr Public URL", placeholder: "https://requests.example.com", help: "For the Request button, and as the link for titles Plex has not indexed yet." })}
+      </fieldset>
+
+      <fieldset class="fieldset">
+        <legend class="legend legend-secondary">Sections</legend>
+        ${NEWSLETTER_SECTIONS.map((section) => nlCheckbox({ id: `nl-section-${section.id}`, label: section.label, summary: "Include", help: section.help, checked: form.sections[section.id], attr: `data-nl-section="${section.id}"` })).join("")}
+        ${nlInput({ key: "maxItems", label: "Titles Per Section", type: "number", help: "The most titles a section shows before saying how many more there are. 1 to 20." })}
+        ${nlCheckbox({ id: "nl-skip", label: "Quiet Weeks", summary: "Skip viewers with nothing new", help: "When nothing arrived and they have nothing half-watched, they get no email. Their next one still covers everything since the last they got.", checked: form.skipEmpty, attr: 'data-nl-field="skipEmpty"' })}
+      </fieldset>
+
+      <fieldset class="fieldset">
+        <legend class="legend legend-secondary">Viewers</legend>
+        ${nlSelect({ key: "recipientMode", label: "Send To", options: [{ value: "chosen", label: "Only the viewers I tick" }, { value: "all", label: "Everyone with an email address" }] })}
+        ${renderNewsletterViewers()}
+      </fieldset>
+
+      ${renderNewsletterPreview()}
+
+      <div class="action-row">
+        <button type="button" class="button-success" data-nl-action="save">Save Newsletter</button>
+        <button type="button" class="button-default" data-nl-action="send">Send Now</button>
+        <span class="action-hint">${escapeHtml(nl.dirty ? "Unsaved changes." : nl.data.lastRunAt ? `Last scheduled send ${formatRelative(nl.data.lastRunAt)}.` : "")}</span>
+      </div>
+    </div>
+  `;
+}
+
+/** A date in the controller's timezone, which is the one the schedule uses. */
+function formatInZone(value, tz) {
+  try {
+    return new Date(value).toLocaleString("en-US", { timeZone: tz, weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+  } catch {
+    return formatDate(value);
+  }
+}
+
+function parseClockValue(value) {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(String(value || ""));
+  return match ? { hour: Number(match[1]), minute: Number(match[2]) } : { hour: 9, minute: 0 };
+}
+
+appNode.addEventListener("click", (event) => {
+  const target = event.target.closest?.("[data-nl-action]");
+
+  if (!target) {
+    return;
+  }
+
+  runNewsletterAction(target.dataset.nlAction, target.dataset).catch(showError);
+});
+
+appNode.addEventListener("input", (event) => {
+  const target = event.target;
+
+  if (!(target instanceof HTMLInputElement) || !ui.newsletter) {
+    return;
+  }
+
+  // Typed values are stored without a re-render, so the caret stays put.
+  if (target.dataset.nlPassword !== undefined) {
+    ui.newsletter.password = target.value;
+    ui.newsletter.dirty = true;
+    return;
+  }
+
+  if (target.dataset.nlTestTo !== undefined) {
+    ui.newsletter.testTo = target.value;
+    return;
+  }
+
+  if (target.dataset.nlField && target.type !== "checkbox") {
+    setNewsletterField(target.dataset.nlField, target.value);
+  }
+});
+
+appNode.addEventListener("change", (event) => {
+  const target = event.target;
+
+  if (!ui.newsletter || !(target instanceof HTMLInputElement || target instanceof HTMLSelectElement)) {
+    return;
+  }
+
+  const nl = ui.newsletter;
+
+  if (target.dataset.nlTime) {
+    const time = parseClockValue(nl.form.time);
+    const value = Number(target.value);
+    const next = target.dataset.nlTime === "hour" ? { ...time, hour: value } : { ...time, minute: value };
+    setNewsletterField("time", `${String(next.hour).padStart(2, "0")}:${String(next.minute).padStart(2, "0")}`);
+    return;
+  }
+
+  if (target.dataset.nlSection) {
+    setNewsletterField("sections", { ...nl.form.sections, [target.dataset.nlSection]: target.checked });
+    render();
+    return;
+  }
+
+  if (target.dataset.nlViewer) {
+    const id = target.dataset.nlViewer;
+    const recipients = new Set(nl.form.recipients);
+    if (target.checked) recipients.add(id);
+    else recipients.delete(id);
+    setNewsletterField("recipients", [...recipients]);
+    render();
+    return;
+  }
+
+  if (target.dataset.nlField) {
+    const key = target.dataset.nlField;
+    const value = target.type === "checkbox"
+      ? target.checked
+      : key === "day" || key === "smtpPort" || key === "maxItems" ? Number(target.value) : target.value;
+    setNewsletterField(key, value);
+
+    // Typed fields were already stored as they were typed. Re-rendering on
+    // their change event, which fires as focus moves to the next field, would
+    // replace the field being clicked into.
+    if (target.type === "checkbox" || target instanceof HTMLSelectElement) {
+      render();
+    }
   }
 });
 

@@ -7,6 +7,7 @@ import { ImportService } from "./app-services/import-service.js";
 import { ManagedStackService } from "./app-services/managed-stack-service.js";
 import { RemovalService } from "./app-services/removal-service.js";
 import { WiringService } from "./app-services/wiring-service.js";
+import { NewsletterService } from "./app-services/newsletter-service.js";
 import { buildJobSnapshot } from "./jobs.js";
 import { evaluateCompatibility } from "./compatibility.js";
 import { buildWizardView } from "./setup-wizard.js";
@@ -50,6 +51,10 @@ export class KeelarrAppService {
     this.managedStackService.jobs = this.cutoverService.jobs;
     this.removalService.jobs = this.cutoverService.jobs;
     this.wiringService.jobs = this.cutoverService.jobs;
+    this.newsletterService = new NewsletterService({
+      jobs: this.cutoverService.jobs,
+      logger
+    });
     // One claim shared by everything that mutates the stack, so a cutover
     // cannot start in the gap between checking that an update is safe and the
     // controller being replaced.
@@ -85,11 +90,53 @@ export class KeelarrAppService {
     // check recorded rather than pulling every image again to find out.
     this.stopUpdateSchedule = this.managedStackService.startUpdateSchedule();
     this.stopAutoUpdateSchedule = this.managedStackService.startAutoUpdateSchedule();
+    this.stopNewsletterSchedule = this.newsletterService.startSchedule();
   }
 
   async shutdown() {
     this.stopUpdateSchedule?.();
     this.stopAutoUpdateSchedule?.();
+    this.stopNewsletterSchedule?.();
+  }
+
+  async describeNewsletter() {
+    return this.newsletterService.describe();
+  }
+
+  async saveNewsletter(input = {}) {
+    return this.newsletterService.saveConfig(input);
+  }
+
+  async verifyNewsletterSmtp() {
+    return this.newsletterService.verifySmtp();
+  }
+
+  async listNewsletterViewers() {
+    return this.newsletterService.listViewers();
+  }
+
+  async previewNewsletter(viewerId) {
+    return this.newsletterService.preview(viewerId);
+  }
+
+  async sendNewsletterTest(input = {}) {
+    return this.newsletterService.sendTest(input);
+  }
+
+  async sendNewsletterNow() {
+    return { ok: true, job: buildJobSnapshot(this.newsletterService.startSend({ trigger: "manual" })) };
+  }
+
+  async resubscribeNewsletterViewer(viewerId) {
+    return this.newsletterService.resubscribe(viewerId);
+  }
+
+  async checkNewsletterUnsubscribe(viewerId, token) {
+    return this.newsletterService.checkUnsubscribe(viewerId, token);
+  }
+
+  async unsubscribeNewsletterViewer(viewerId, token) {
+    return this.newsletterService.unsubscribe(viewerId, token);
   }
 
   async describeSelfUpdate(context = {}) {
