@@ -58,8 +58,8 @@ It runs as one container, reads your Docker socket, and gives you:
   container already on the host — and which combinations will not work, before
   any of them is written.
 
-Thirteen apps in the catalog: Prowlarr, Radarr, Sonarr, Lidarr, Bazarr, SABnzbd,
-qBittorrent, FlareSolverr, Jellyfin, Trailarr, Seerr, Ombi, Tautulli.
+Fourteen apps in the catalog: Prowlarr, Radarr, Sonarr, Lidarr, Bazarr, SABnzbd,
+qBittorrent, FlareSolverr, Jellyfin, Trailarr, Seerr, Ombi, Tautulli, Maintainerr.
 
 The stack check is the clearest picture of what it is for — every connection,
 the address each one resolved to, whether the app itself confirmed it, and the

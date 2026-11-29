@@ -308,6 +308,7 @@ Default ports:
 - Trailarr `7889`
 - Ombi `3579`
 - Tautulli `8181`
+- Maintainerr `6246`
 - SABnzbd `8080`
 
 Conflict rules:
