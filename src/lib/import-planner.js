@@ -2,7 +2,7 @@ import { access } from "node:fs/promises";
 
 import YAML from "yaml";
 
-import { buildServiceFromCatalog, configMountTarget } from "./service-catalog.js";
+import { SHARED_NETWORK, buildServiceFromCatalog, configMountTarget } from "./service-catalog.js";
 
 async function fileExists(filePath) {
   try {
@@ -172,13 +172,17 @@ function buildNetworkArtifacts(item, projectName) {
   );
 
   if (!externalNetworks.length) {
-    // A container on Docker's default bridge has to stay there. Emitting no
-    // network at all makes Compose invent a <project>_default network and
-    // silently move the service off the network it was actually running on.
+    // Docker's default bridge and a private <project>_default network are both
+    // islands: nothing else in the stack can reach an app on one, because this
+    // host does not route a container's request back to a port published on
+    // the host. So an adopted app joins the shared network every catalog app
+    // is on. Ports stay published, so nothing on the LAN notices the move.
+    const onDefaultBridge = item.networkMode === "bridge" || (item.networks || []).some((network) => network.name === "bridge");
     return {
-      networkMode: item.networkMode === "bridge" ? "bridge" : null,
-      serviceNetworks: null,
-      networks: null
+      networkMode: null,
+      serviceNetworks: onDefaultBridge ? [SHARED_NETWORK] : ["default", SHARED_NETWORK],
+      networks: { [SHARED_NETWORK]: { external: true, name: SHARED_NETWORK } },
+      movedToShared: onDefaultBridge ? "default-bridge" : "project-network"
     };
   }
 
@@ -198,6 +202,15 @@ function buildNetworkArtifacts(item, projectName) {
     serviceNetworks,
     networks
   };
+}
+
+/**
+ * Why Keelarr is moving an adopted app's network, in words for the operator.
+ * Shared with the deploy path so the explanation reads the same in both places.
+ */
+export function describeNetworkMove(name, from) {
+  const where = from === "default-bridge" ? "Docker's default network" : "a private network of its own";
+  return `Keelarr moves ${name} from ${where} onto its shared "${SHARED_NETWORK}" network, so the other apps in the stack can reach it by name. On ${where} they cannot reach it at all, because this host does not route one container's request back to another through the host's own address. Its ports, and any links or bookmarks to it, stay exactly the same.`;
 }
 
 export function buildImportDraftArtifacts(settings, item) {
@@ -410,6 +423,14 @@ export async function buildImportPreview(settings, item, options = {}) {
   const mediaMount = getMountForTarget(item.mounts, "/Media");
   const plexLogsMount = getMountForTarget(item.mounts, "/plex_logs");
   const warnings = [...(item.issues || [])];
+  const movedNetwork = buildNetworkArtifacts(item, target.id).movedToShared;
+
+  if (movedNetwork) {
+    warnings.push({
+      level: "info",
+      message: describeNetworkMove(target.name, movedNetwork)
+    });
+  }
 
   if (item.containerName !== target.containerName) {
     warnings.push({

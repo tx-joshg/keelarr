@@ -6,12 +6,14 @@ import {
   backupService,
   composeDown,
   containerExists,
+  ensureSharedNetwork,
   generateAndDeploy,
   renameContainer,
   startContainer,
   stopContainer
 } from "../runtimes/index.js";
 import { HEALTH_OUTCOME, verifyServiceHealth } from "../health.js";
+import { SHARED_NETWORK } from "../service-catalog.js";
 import { appendActivity, loadSettings, saveSettings } from "../store.js";
 import { JobRegistry } from "../jobs.js";
 import { KeelarrError } from "../errors.js";
@@ -54,6 +56,7 @@ export class CutoverService {
     buildImportPreviewImpl = buildImportPreview,
     composeDownImpl = composeDown,
     containerExistsImpl = containerExists,
+    ensureSharedNetworkImpl = ensureSharedNetwork,
     generateAndDeployImpl = generateAndDeploy,
     hostProfileService = null,
     jobs = null,
@@ -74,6 +77,7 @@ export class CutoverService {
     this.buildImportPreview = buildImportPreviewImpl;
     this.composeDown = composeDownImpl;
     this.containerExists = containerExistsImpl;
+    this.ensureSharedNetwork = ensureSharedNetworkImpl;
     this.generateAndDeploy = generateAndDeployImpl;
     this.hostProfileService = hostProfileService;
     this.jobs = jobs || new JobRegistry({ logger, persist: true });
@@ -264,6 +268,9 @@ export class CutoverService {
     });
 
     await ctx.step("deploy", async () => {
+      // The draft joins the shared network, which may not exist yet on a host
+      // where this adoption is the first thing Keelarr has deployed.
+      await this.ensureSharedNetwork(settings, SHARED_NETWORK, { logger: stepLogger });
       const result = await this.generateAndDeploy(settings, service, { logger: stepLogger });
 
       if (!result.ok) {

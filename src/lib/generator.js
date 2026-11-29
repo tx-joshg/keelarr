@@ -3,8 +3,10 @@ import { access, chown, copyFile, mkdir, readFile, readdir, writeFile } from "no
 
 import YAML from "yaml";
 
-import { buildComposeSpec, getServiceDefinition, isImportedMode } from "./service-catalog.js";
+import { SHARED_NETWORK, buildComposeSpec, getServiceDefinition, isImportedMode } from "./service-catalog.js";
 import { KeelarrError } from "./errors.js";
+import { describeNetworkMove } from "./import-planner.js";
+import { appendActivity } from "./store.js";
 
 async function fileExists(filePath) {
   try {
@@ -354,6 +356,77 @@ export async function reconcileStackIdentity(settings, service) {
   };
 }
 
+/**
+ * Puts an imported stack on the shared network, the same one every catalog
+ * stack joins.
+ *
+ * An adopted container keeps whatever network it was found on, and two of
+ * those are islands: Docker's default bridge, which has no DNS and hands out a
+ * new address on every restart, and the private <project>_default network
+ * Compose invents for a file that names none. An app on either cannot be
+ * reached from the rest of the stack at all, because this host does not route
+ * a container's request back to a port published on the host. Joining the
+ * shared network is what lets another app reach it by name.
+ *
+ * Only those two shapes are changed. Host networking, macvlan and any network
+ * the operator named are deliberate, and are left exactly as imported.
+ * Published ports are untouched, so nothing reaching the app from the LAN
+ * notices.
+ */
+export function addSharedNetwork(spec, serviceKey) {
+  const composeService = spec?.services?.[serviceKey];
+
+  if (!composeService) {
+    return false;
+  }
+
+  let from;
+
+  if (composeService.network_mode === "bridge") {
+    delete composeService.network_mode;
+    composeService.networks = [SHARED_NETWORK];
+    from = "default-bridge";
+  } else if (!composeService.network_mode && !composeService.networks) {
+    // "default" keeps the project network it was already on, so anything
+    // else in the same file can still reach it.
+    composeService.networks = ["default", SHARED_NETWORK];
+    from = "project-network";
+  } else {
+    return false;
+  }
+
+  spec.networks = {
+    ...(spec.networks || {}),
+    [SHARED_NETWORK]: { external: true, name: SHARED_NETWORK }
+  };
+  return from;
+}
+
+export async function reconcileStackNetwork(service, { appendActivityImpl = appendActivity } = {}) {
+  const composeText = await readFile(service.composePath, "utf8");
+  const spec = YAML.parse(composeText);
+  const serviceKey = spec?.services?.[service.id] ? service.id : Object.keys(spec?.services || {})[0];
+
+  const from = serviceKey ? addSharedNetwork(spec, serviceKey) : false;
+
+  if (!from) {
+    return { serviceId: service.id, composeChanged: false };
+  }
+
+  await writeFile(service.composePath, YAML.stringify(spec), "utf8");
+  const message = describeNetworkMove(service.name, from);
+
+  // Said where the operator will see it: this changes how the app is wired,
+  // and it should never be something they discover.
+  try {
+    await appendActivityImpl({ kind: "network-move", level: "info", message });
+  } catch {
+    // The move itself is what matters; a missing log line is not a failure.
+  }
+
+  return { serviceId: service.id, composeChanged: true, network: SHARED_NETWORK, message };
+}
+
 export async function writeStacks(settings, serviceIds = settings.selectedServiceIds, options = {}) {
   const writes = [];
 
@@ -377,6 +450,7 @@ export async function writeStacks(settings, serviceIds = settings.selectedServic
       }
 
       const identity = await reconcileStackIdentity(settings, service);
+      const network = await reconcileStackNetwork(service, options);
 
       writes.push({
         serviceId: service.id,
@@ -385,7 +459,8 @@ export async function writeStacks(settings, serviceIds = settings.selectedServic
         envExamplePath: service.envExamplePath,
         reviewSummaryPath: service.reviewSummaryPath,
         reviewNotesPath: service.reviewNotesPath,
-        identity
+        identity,
+        network
       });
       continue;
     }

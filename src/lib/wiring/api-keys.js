@@ -3,10 +3,13 @@ import { createHash } from "node:crypto";
 import { readContainerFile } from "../runtimes/index.js";
 
 /**
- * Where each app keeps its API key. Ombi and Tautulli are absent on purpose:
- * they store theirs in a database rather than a text file, and neither is a
- * wiring target, so reading them would be effort spent acquiring a secret we
- * have no use for.
+ * Where each app keeps its API key. Ombi is absent on purpose: it stores its
+ * key in a database rather than a text file.
+ *
+ * Tautulli is read because Maintainerr needs it, and is `optional`: a config
+ * file with no key in it means the operator has the API switched off, which is
+ * a choice rather than a stage of startup, so it must not hold the wiring job
+ * waiting for a key that is never coming.
  */
 const KEY_SOURCES = {
   radarr: { path: "/config/config.xml", format: "arr" },
@@ -16,7 +19,8 @@ const KEY_SOURCES = {
   sabnzbd: { path: "/config/sabnzbd.ini", format: "sabnzbd" },
   bazarr: { path: "/config/config/config.yaml", format: "bazarr" },
   // Seerr's config directory is /app/config, not /config — see the catalog entry.
-  seerr: { path: "/app/config/settings.json", format: "seerr" }
+  seerr: { path: "/app/config/settings.json", format: "seerr" },
+  tautulli: { path: "/config/config.ini", format: "tautulli", optional: true }
 };
 
 export function hasReadableApiKey(serviceId) {
@@ -126,6 +130,42 @@ export function parseBazarrApiKey(text) {
  * to, so the read is scoped to `main` for the same reason Bazarr's is scoped to
  * its `auth:` block: a search by field name would return whichever came first.
  */
+/**
+ * Tautulli's key, from the [General] section of config.ini. Only a key the API
+ * is switched on for counts: with `api_enabled = 0` the key exists but every
+ * call is refused, so handing it to another app would only move the failure.
+ */
+export function parseTautulliApiKey(text) {
+  const lines = String(text || "").split("\n");
+  const start = lines.findIndex((line) => /^\s*\[General\]\s*$/.test(line));
+
+  if (start === -1) {
+    return null;
+  }
+
+  const section = [];
+
+  for (const line of lines.slice(start + 1)) {
+    if (/^\s*\[/.test(line)) {
+      break;
+    }
+
+    section.push(line);
+  }
+
+  const read = (key) => {
+    const match = section.find((line) => new RegExp(`^\\s*${key}\\s*=`).test(line));
+    return match ? match.slice(match.indexOf("=") + 1).trim().replace(/^"(.*)"$/, "$1") : null;
+  };
+
+  if (read("api_enabled") === "0") {
+    return null;
+  }
+
+  const key = read("api_key");
+  return key && /^[0-9a-zA-Z]{16,}$/.test(key) ? key : null;
+}
+
 export function parseSeerrApiKey(text) {
   let document;
 
@@ -198,7 +238,7 @@ export async function readApiKey(settings, service, options = {}) {
   }
 
   const parsed = source.format === "sabnzbd" ? parseSabnzbdConfig(text) : null;
-  const PARSERS = { bazarr: parseBazarrApiKey, seerr: parseSeerrApiKey, arr: parseArrApiKey };
+  const PARSERS = { bazarr: parseBazarrApiKey, seerr: parseSeerrApiKey, tautulli: parseTautulliApiKey, arr: parseArrApiKey };
   const key = parsed ? parsed.apiKey : (PARSERS[source.format] || parseArrApiKey)(text);
 
   if (!key) {
@@ -206,7 +246,7 @@ export async function readApiKey(settings, service, options = {}) {
       key: null,
       descriptor: {
         found: false,
-        state: "pending",
+        state: source.optional ? "missing" : "pending",
         source: source.path,
         reason: `${service.name} has ${source.path} but has not written an API key into it yet.`
       }

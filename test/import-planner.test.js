@@ -222,7 +222,7 @@ test("an unpublished port keeps only the container side", () => {
   assert.deepEqual(buildImportedPorts([{ containerPort: "9000/tcp" }]), ["9000/tcp"]);
 });
 
-test("preserves network_mode bridge so a cutover does not move the container", () => {
+test("an app on Docker's default bridge is adopted onto the shared network, keeping its ports", () => {
   const draft = buildImportDraftArtifacts(baseSettings, {
     containerId: "abc",
     containerName: "ombi",
@@ -236,11 +236,14 @@ test("preserves network_mode bridge so a cutover does not move the container", (
     envKeys: ["PUID"]
   });
 
-  // Without this, Compose invents an <project>_default network and the
-  // service silently moves off the network it was running on.
-  assert.equal(draft.composeSpec.services.ombi.network_mode, "bridge");
-  assert.equal(draft.composeSpec.services.ombi.networks, undefined);
+  // The default bridge is an island the rest of the stack cannot reach, so
+  // the adopted app joins the shared network. Its published ports stay, so
+  // nothing reaching it from the LAN notices.
+  assert.equal(draft.composeSpec.services.ombi.network_mode, undefined);
+  assert.deepEqual(draft.composeSpec.services.ombi.networks, ["keelarr"]);
+  assert.deepEqual(draft.composeSpec.networks.keelarr, { external: true, name: "keelarr" });
   assert.deepEqual(draft.composeSpec.services.ombi.ports, ["3579:3579/tcp"]);
+  assert.doesNotMatch(draft.composeYaml, /172\.17\.0\.5/);
 });
 
 test("host networking still wins over the bridge default", () => {
@@ -280,7 +283,7 @@ test("a custom external network is still emitted as a network, not a mode", () =
   assert.equal(draft.composeSpec.networks["qnet-static"].external, true);
 });
 
-test("a compose project's own default network is left for compose to recreate", () => {
+test("a compose project's own default network is kept, and the shared network joined beside it", () => {
   const draft = buildImportDraftArtifacts(baseSettings, {
     containerId: "abc",
     containerName: "trailarr",
@@ -296,8 +299,8 @@ test("a compose project's own default network is left for compose to recreate", 
     envKeys: []
   });
 
-  assert.equal(draft.composeSpec.services.trailarr.networks, undefined);
+  assert.deepEqual(draft.composeSpec.services.trailarr.networks, ["default", "keelarr"]);
   assert.equal(draft.composeSpec.services.trailarr.network_mode, undefined);
-  assert.equal(draft.composeSpec.networks, undefined);
+  assert.deepEqual(Object.keys(draft.composeSpec.networks), ["keelarr"]);
   assert.doesNotMatch(draft.composeYaml, /172\.29\.4\.2/);
 });

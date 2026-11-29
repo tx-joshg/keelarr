@@ -112,12 +112,12 @@ test("a config file present but without a key yet also reports pending", async (
 });
 
 test("an app Keelarr does not read a key for says so rather than reporting a failure", async () => {
-  const result = await readApiKey(settings(), service("tautulli", "Tautulli"), {
+  const result = await readApiKey(settings(), service("ombi", "Ombi"), {
     readContainerFileImpl: reader({})
   });
 
   assert.equal(result.descriptor.state, "unsupported");
-  assert.equal(hasReadableApiKey("tautulli"), false);
+  assert.equal(hasReadableApiKey("ombi"), false);
   assert.equal(hasReadableApiKey("radarr"), true);
 });
 
