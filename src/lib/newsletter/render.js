@@ -170,7 +170,7 @@ function formatDay(iso) {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" });
 }
 
-export function renderNewsletterHtml(model, { unsubscribeUrl = null, replyToStop = false } = {}) {
+export function renderNewsletterHtml(model, { unsubscribeUrl = null, preferencesUrl = null, replyToStop = false } = {}) {
   const accent = /^#[0-9a-f]{6}$/i.test(model.accent) ? model.accent : "#e3263b";
   const rows = [];
 
@@ -211,6 +211,12 @@ export function renderNewsletterHtml(model, { unsubscribeUrl = null, replyToStop
     rows.push(grid(model.continueWatching.items, 3, (item) => renderContinue(item, accent)));
   }
 
+  if (model.leavingSoon) {
+    rows.push(sectionTitle("Leaving soon", "Watch these before they're removed from the server"));
+    rows.push(grid(model.leavingSoon.items, 4, (item) => poster(item, accent)));
+    rows.push(moreLine(model.leavingSoon.more, "title", null));
+  }
+
   if (model.stats) {
     rows.push(renderStats(model.stats, accent));
   }
@@ -222,8 +228,12 @@ export function renderNewsletterHtml(model, { unsubscribeUrl = null, replyToStop
     </tr></table></td></tr>`);
   }
 
-  const stop = unsubscribeUrl
-    ? `<a href="${escapeHtml(unsubscribeUrl)}" style="color:#c8c8c8;">Unsubscribe</a>`
+  const links = [
+    safeUrl(preferencesUrl) && `<a href="${safeUrl(preferencesUrl)}" style="color:#c8c8c8;">Choose what you get</a>`,
+    safeUrl(unsubscribeUrl) && `<a href="${safeUrl(unsubscribeUrl)}" style="color:#c8c8c8;">Unsubscribe</a>`
+  ].filter(Boolean);
+  const stop = links.length
+    ? links.join(" &nbsp;·&nbsp; ")
     : replyToStop
       ? "Reply to this email if you'd rather not get it."
       : "";
@@ -245,7 +255,7 @@ ${rows.join("\n")}
 </body></html>`;
 }
 
-export function renderNewsletterText(model, { unsubscribeUrl = null, replyToStop = false } = {}) {
+export function renderNewsletterText(model, { unsubscribeUrl = null, preferencesUrl = null, replyToStop = false } = {}) {
   const lines = [model.greeting.title, model.greeting.line, ""];
 
   if (model.note) {
@@ -271,6 +281,7 @@ export function renderNewsletterText(model, { unsubscribeUrl = null, replyToStop
   list("New movies", model.newMovies);
   list("New on TV", model.newTv);
   list("Continue watching", model.continueWatching);
+  list("Leaving soon", model.leavingSoon);
 
   if (model.stats) {
     lines.push("Your watching");
@@ -285,6 +296,7 @@ export function renderNewsletterText(model, { unsubscribeUrl = null, replyToStop
   }
 
   lines.push(`You're getting this because you watch on ${model.server}.`);
+  if (preferencesUrl) lines.push(`Choose what you get: ${preferencesUrl}`);
   if (unsubscribeUrl) lines.push(`Unsubscribe: ${unsubscribeUrl}`);
   else if (replyToStop) lines.push("Reply to this email if you'd rather not get it.");
 

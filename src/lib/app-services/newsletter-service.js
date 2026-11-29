@@ -6,19 +6,31 @@ import { inspectContainers, readContainerFile } from "../runtimes/index.js";
 import { buildEndpoint, inspectNetworkDrivers, resolveLink } from "../wiring/topology.js";
 import { readApiKey } from "../wiring/api-keys.js";
 import { getServiceDefinition } from "../service-catalog.js";
-import { findConfigProblems, normalizeNewsletterConfig } from "../newsletter/config.js";
+import {
+  cadenceDays,
+  configForViewer,
+  findConfigProblems,
+  normalizeNewsletterConfig,
+  normalizeViewerPrefs,
+  SECTION_IDS,
+  SECTION_LABELS,
+  viewerCadenceOptions
+} from "../newsletter/config.js";
 import { decideNewsletterRun, describeNextNewsletter, NEWSLETTER_TOLERANCE_MS } from "../newsletter/schedule.js";
 import {
   buildArtIndex,
   findNextEpisode,
   libraryApi,
+  maintainerrNewsletterApi,
   normalizeEpisodeImports,
+  normalizeLeavingSoon,
   normalizeHistory,
   normalizeMovieImports,
   normalizeRecentlyAdded,
   normalizeTautulliUsers,
   normalizeWatchStats,
   parseTautulliConfig,
+  removingCollections,
   requestsByPlexUser,
   seerrApi,
   tautulliApi,
@@ -27,7 +39,7 @@ import {
 import { buildPlexIndex, composeNewsletter, findContinueWatching, viewerSince } from "../newsletter/compose.js";
 import { renderNewsletterHtml, renderNewsletterText } from "../newsletter/render.js";
 import { createMailer, describeSmtpError } from "../newsletter/mailer.js";
-import { unsubscribeUrl, verifyViewerToken } from "../newsletter/tokens.js";
+import { preferencesPath, preferencesUrl, unsubscribeUrl, verifyViewerToken } from "../newsletter/tokens.js";
 import {
   readNewsletterConfig,
   readNewsletterSecrets,
@@ -45,6 +57,19 @@ function hostAddressFrom(settings) {
   } catch {
     return null;
   }
+}
+
+/** The operator's one-line view of what a viewer chose, or null. */
+function describeChoices(prefs, config) {
+  const own = normalizeViewerPrefs(prefs, config);
+  const parts = [];
+
+  if (own.cadence) parts.push(own.cadence === "monthly" ? "Once a month" : "Every two weeks");
+
+  const off = SECTION_IDS.filter((id) => config.sections[id] && own.sections[id] === false).map((id) => SECTION_LABELS[id]);
+  if (off.length) parts.push(`No ${off.join(", ")}`);
+
+  return parts.length ? parts.join(" · ") : null;
 }
 
 function isoDate(epoch) {
@@ -79,6 +104,7 @@ export class NewsletterService {
     tautulliApiImpl = tautulliApi,
     seerrApiImpl = seerrApi,
     libraryApiImpl = libraryApi,
+    maintainerrApiImpl = maintainerrNewsletterApi,
     createMailerImpl = createMailer,
     nowImpl = () => Date.now(),
     env = process.env
@@ -100,6 +126,7 @@ export class NewsletterService {
     this.tautulli = tautulliApiImpl;
     this.seerr = seerrApiImpl;
     this.library = libraryApiImpl;
+    this.maintainerr = maintainerrApiImpl;
     this.createMailer = createMailerImpl;
     this.now = nowImpl;
     this.env = env;
@@ -205,7 +232,7 @@ export class NewsletterService {
    * the one the newsletter cannot do without; the others each feed a section.
    */
   async connect(settings) {
-    const ids = ["tautulli", "seerr", "radarr", "sonarr"].filter((id) => settings.selectedServiceIds.includes(id) && settings.services[id]);
+    const ids = ["tautulli", "seerr", "radarr", "sonarr", "maintainerr"].filter((id) => settings.selectedServiceIds.includes(id) && settings.services[id]);
     const services = ids.map((id) => settings.services[id]);
     const inspects = await this.inspectContainers(settings, [...services.map((service) => service.containerName), "keelarr"], { logger: this.logger });
     const byName = new Map((inspects || []).map((inspect) => [String(inspect?.Name || "").replace(/^\//, ""), inspect]));
@@ -242,6 +269,12 @@ export class NewsletterService {
       }
 
       let key = null;
+
+      if (service.id === "maintainerr") {
+        // Maintainerr has no API key to read.
+        apps.maintainerr = { baseUrl: link.baseUrl, key: null, name: service.name };
+        continue;
+      }
 
       if (service.id === "tautulli") {
         const text = await this.readContainerFile(settings, service.containerName, "/config/config.ini", { logger: this.logger });
@@ -293,6 +326,25 @@ export class NewsletterService {
     };
   }
 
+  /**
+   * Why a scheduled run passes over a viewer who chose to get it less often
+   * than the operator sends it, or null. A day's slack, so "every two weeks"
+   * on a weekly schedule lands on every second run rather than drifting.
+   */
+  restingReason(record, config, now) {
+    const own = normalizeViewerPrefs(record?.prefs, config).cadence;
+    const last = Date.parse(record?.lastSentAt || "");
+
+    if (!own || !Number.isFinite(last)) {
+      return null;
+    }
+
+    const days = cadenceDays(own);
+    return now - last < (days - 1) * DAY_MS
+      ? `They chose to get it ${own === "monthly" ? "once a month" : "every two weeks"}.`
+      : null;
+  }
+
   describeViewer(viewer, config, state) {
     const record = state.users[viewer.id] || {};
     const chosen = config.recipientMode === "all" || config.recipients.includes(viewer.id);
@@ -309,7 +361,8 @@ export class NewsletterService {
       chosen,
       status,
       lastSentAt: record.lastSentAt || null,
-      lastResult: record.lastResult || null
+      lastResult: record.lastResult || null,
+      choices: describeChoices(record.prefs, config)
     };
   }
 
@@ -317,7 +370,7 @@ export class NewsletterService {
    * Everything shared by every viewer in one run, fetched once: what arrived,
    * who asked for what, and how Plex knows each title.
    */
-  async gatherShared({ apps, warnings }, sinceEpoch) {
+  async gatherShared({ apps, warnings }, sinceEpoch, { config = null, now = this.now() } = {}) {
     const since = new Date(sinceEpoch).toISOString();
     const tautulli = apps.tautulli;
     const [users, server, recent] = await Promise.all([
@@ -340,6 +393,7 @@ export class NewsletterService {
       shows: [],
       requests: new Map(),
       artIndex: new Map(),
+      leaving: [],
       sonarr: apps.sonarr || null,
       // Whether each arrivals source answered. A viewer's watermark for a
       // source moves only when it did, so a Radarr outage does not drop that
@@ -381,6 +435,10 @@ export class NewsletterService {
 
     shared.artIndex = buildArtIndex(movieList, seriesList);
 
+    if (apps.maintainerr && config?.sections?.leavingSoon !== false) {
+      shared.leaving = await this.gatherLeaving(apps.maintainerr, { movieList, seriesList, now, windowDays: config?.leavingSoonDays ?? 14, warnings });
+    }
+
     if (apps.seerr) {
       const [seerrUsers, requests] = await Promise.all([
         this.seerr.users(apps.seerr.baseUrl, apps.seerr.key),
@@ -391,6 +449,27 @@ export class NewsletterService {
     }
 
     return shared;
+  }
+
+  /** Maintainerr's removal queue, named and dated. A failure only drops the section. */
+  async gatherLeaving(maintainerr, { movieList, seriesList, now, windowDays, warnings }) {
+    const collections = await this.maintainerr.collections(maintainerr.baseUrl);
+
+    if (!collections.ok) {
+      warnings.push(`Maintainerr: ${collections.error} Leaving soon is left out.`);
+      return [];
+    }
+
+    const removing = removingCollections(collections.data);
+    const mediaByCollection = new Map();
+
+    for (const collection of removing) {
+      const media = await this.maintainerr.media(maintainerr.baseUrl, collection.id);
+      if (media.ok) mediaByCollection.set(collection.id, Array.isArray(media.data) ? media.data : []);
+      else warnings.push(`Maintainerr did not list "${collection.title}": ${media.error}`);
+    }
+
+    return normalizeLeavingSoon({ collections: removing, mediaByCollection, movies: movieList, series: seriesList, now, windowDays });
   }
 
   async gatherViewer({ apps }, shared, viewer, now) {
@@ -436,13 +515,15 @@ export class NewsletterService {
   }
 
   buildEmail({ viewer, shared, perViewer, config, settings, state, secrets, now }) {
-    const windows = this.viewerWindows(state.users[viewer.id], config, now);
+    const record = state.users[viewer.id] || {};
+    const windows = this.viewerWindows(record, config, now);
     const model = composeNewsletter({
       viewer,
       ...windows,
       now,
       tz: settings.tz,
-      config,
+      config: configForViewer(config, record.prefs),
+      leaving: shared.leaving || [],
       movies: shared.movies,
       shows: shared.shows,
       requests: shared.requests.get(viewer.id) || null,
@@ -454,7 +535,11 @@ export class NewsletterService {
       serverId: shared.serverId
     });
     const stopUrl = unsubscribeUrl(config.publicUrl, secrets.signingKey, viewer.id);
-    const options = { unsubscribeUrl: stopUrl, replyToStop: !stopUrl };
+    const options = {
+      unsubscribeUrl: stopUrl,
+      preferencesUrl: preferencesUrl(config.publicUrl, secrets.signingKey, viewer.id),
+      replyToStop: !stopUrl
+    };
 
     return {
       model,
@@ -488,7 +573,7 @@ export class NewsletterService {
       throw new KeelarrError("That viewer is not on this Plex server.", { statusCode: 404 });
     }
 
-    const shared = await this.gatherShared(connection, this.oldestSince([viewer], config, state, now));
+    const shared = await this.gatherShared(connection, this.oldestSince([viewer], config, state, now), { config, now });
     const perViewer = await this.gatherViewer(connection, shared, viewer, now);
     const email = this.buildEmail({ viewer, shared, perViewer, config, settings, state, secrets, now });
 
@@ -578,12 +663,12 @@ export class NewsletterService {
 
       const viewers = normalizeTautulliUsers(usersResult.data);
       recipients = viewers.filter((viewer) => this.describeViewer(viewer, config, state).status === "included");
-      shared = await this.gatherShared(connection, this.oldestSince(recipients, config, state, now));
+      shared = await this.gatherShared(connection, this.oldestSince(recipients, config, state, now), { config, now });
       const warnings = connection.warnings.length ? ` ${connection.warnings.join(" ")}` : "";
       return { detail: `${recipients.length} viewer${recipients.length === 1 ? "" : "s"} to send to.${warnings}` };
     });
 
-    const outcome = { sent: [], skipped: [], failed: [] };
+    const outcome = { sent: [], skipped: [], later: [], failed: [] };
 
     await ctx.step("send", async () => {
       if (recipients.length === 0) {
@@ -601,17 +686,24 @@ export class NewsletterService {
           // being sent to.
           if (state.users[viewer.id]?.unsubscribedAt) continue;
 
-          try {
-            const perViewer = await this.gatherViewer(connection, shared, viewer, now);
-            const email = this.buildEmail({ viewer, shared, perViewer, config, settings, state, secrets, now });
+          const resting = trigger === "scheduled" ? this.restingReason(state.users[viewer.id], config, now) : null;
 
-            if (email.model.isEmpty && config.skipEmpty) {
-              outcome.skipped.push(viewer.name);
-              result = { at: new Date(now).toISOString(), outcome: "skipped", reason: "Nothing new for them." };
+          try {
+            if (resting) {
+              outcome.later.push(viewer.name);
+              result = { at: new Date(now).toISOString(), outcome: "skipped", reason: resting };
             } else {
-              await mailer.send({ to: viewer.email, subject: email.model.subject, html: email.html, text: email.text, unsubscribeUrl: email.unsubscribeUrl });
-              outcome.sent.push(viewer.name);
-              result = { at: new Date(now).toISOString(), outcome: "sent" };
+              const perViewer = await this.gatherViewer(connection, shared, viewer, now);
+              const email = this.buildEmail({ viewer, shared, perViewer, config, settings, state, secrets, now });
+
+              if (email.model.isEmpty && config.skipEmpty) {
+                outcome.skipped.push(viewer.name);
+                result = { at: new Date(now).toISOString(), outcome: "skipped", reason: "Nothing new for them." };
+              } else {
+                await mailer.send({ to: viewer.email, subject: email.model.subject, html: email.html, text: email.text, unsubscribeUrl: email.unsubscribeUrl });
+                outcome.sent.push(viewer.name);
+                result = { at: new Date(now).toISOString(), outcome: "sent" };
+              }
             }
           } catch (error) {
             outcome.failed.push(viewer.name);
@@ -647,6 +739,7 @@ export class NewsletterService {
 
       const parts = [`Sent ${outcome.sent.length}`];
       if (outcome.skipped.length) parts.push(`skipped ${outcome.skipped.length} with nothing new`);
+      if (outcome.later.length) parts.push(`held ${outcome.later.length} who chose to get it less often`);
       if (outcome.failed.length) parts.push(`failed for ${outcome.failed.join(", ")}`);
       const detail = `${parts.join(", ")}.`;
 
@@ -724,8 +817,83 @@ export class NewsletterService {
     }));
     await this.appendActivity({ kind: "newsletter", level: "info", message: `A viewer unsubscribed from the newsletter (Plex user ${id}).` }).catch(() => {});
 
+    const [config, secrets] = await Promise.all([this.readConfig(), this.readSecrets()]);
+    return { ok: true, server: config.serverName || "Plex", preferencesPath: preferencesPath(secrets.signingKey, id) };
+  }
+
+  /* ---------------------------------------------------- viewer preferences */
+
+  async checkPreferences(viewerId, token) {
+    const secrets = await this.readSecrets();
+    return verifyViewerToken(secrets.signingKey, "preferences", String(viewerId || ""), token);
+  }
+
+  /** What the preferences page shows one viewer, or null for a bad link. */
+  async describePreferences(viewerId, token) {
+    if (!(await this.checkPreferences(viewerId, token))) {
+      return null;
+    }
+
+    const [config, state] = await Promise.all([this.readConfig(), this.readState()]);
+    const record = state.users[String(viewerId)] || {};
+    const prefs = normalizeViewerPrefs(record.prefs, config);
+
+    return {
+      server: config.serverName || "Plex",
+      accent: config.accentColor,
+      subscribed: !record.unsubscribedAt,
+      serverCadence: config.cadence,
+      cadence: prefs.cadence || config.cadence,
+      cadenceOptions: viewerCadenceOptions(config.cadence),
+      sections: SECTION_IDS.filter((id) => config.sections[id]).map((id) => ({ id, label: SECTION_LABELS[id], on: prefs.sections[id] !== false }))
+    };
+  }
+
+  /**
+   * Saves what the viewer chose. Only the fields the page offers are read, and
+   * each is checked against what the operator allows.
+   */
+  async savePreferences(viewerId, token, form = {}) {
+    if (!(await this.checkPreferences(viewerId, token))) {
+      return { ok: false };
+    }
+
+    const id = String(viewerId);
     const config = await this.readConfig();
-    return { ok: true, server: config.serverName || "Plex" };
+    const offered = SECTION_IDS.filter((section) => config.sections[section]);
+    const chosen = new Set([].concat(form.sections ?? []).map(String));
+    const prefs = normalizeViewerPrefs({
+      cadence: String(form.cadence || ""),
+      sections: Object.fromEntries(offered.map((section) => [section, chosen.has(section)]))
+    }, config);
+    const subscribed = form.subscribed === "on" || form.subscribed === true;
+    let changedSubscription = false;
+
+    await this.updateState((current) => {
+      const { unsubscribedAt, ...rest } = current.users[id] || {};
+      changedSubscription = Boolean(unsubscribedAt) === subscribed;
+      return {
+        ...current,
+        users: {
+          ...current.users,
+          [id]: {
+            ...rest,
+            prefs,
+            ...(subscribed ? {} : { unsubscribedAt: unsubscribedAt || new Date(this.now()).toISOString() })
+          }
+        }
+      };
+    });
+
+    if (changedSubscription) {
+      await this.appendActivity({
+        kind: "newsletter",
+        level: "info",
+        message: `A viewer ${subscribed ? "turned the newsletter back on" : "unsubscribed from the newsletter"} (Plex user ${id}).`
+      }).catch(() => {});
+    }
+
+    return { ok: true, server: config.serverName || "Plex", subscribed };
   }
 
   /** The operator putting someone back on the list, from settings. */

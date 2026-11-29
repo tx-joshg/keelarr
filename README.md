@@ -59,8 +59,9 @@ It runs as one container, reads your Docker socket, and gives you:
   any of them is written.
 - **A newsletter written to each viewer.** Every Plex viewer you choose gets
   their own email: what arrived since their last one, what they left
-  half-watched, and their own watch time. Read from Tautulli, Seerr, Radarr and
-  Sonarr, sent through your own mail server. See
+  half-watched, what is leaving soon, and their own watch time. Viewers choose
+  how often and what's in it from a link in each email. Read from Tautulli,
+  Seerr, Radarr, Sonarr and Maintainerr, sent through your own mail server. See
   [docs/newsletter.md](docs/newsletter.md).
 
 Fourteen apps in the catalog: Prowlarr, Radarr, Sonarr, Lidarr, Bazarr, SABnzbd,

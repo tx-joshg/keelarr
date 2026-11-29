@@ -394,3 +394,87 @@ export function findNextEpisode(episodes, season, episode) {
     .filter((item) => item.season > season || (item.season === season && item.episode > episode))
     .sort((a, b) => a.season - b.season || a.episode - b.episode)[0] || null;
 }
+
+/* ---------------------------------------------------------- Maintainerr */
+
+/**
+ * Maintainerr's removal queue. It has no API key of its own (see the wiring
+ * client), so none is sent.
+ */
+export const maintainerrNewsletterApi = {
+  collections: (base) => arrRequest(base, "", { path: "/api/collections", timeoutMs: TIMEOUT_MS }),
+  media: (base, collectionId) => arrRequest(base, "", { path: `/api/collections/media/?collectionId=${encodeURIComponent(collectionId)}`, timeoutMs: TIMEOUT_MS })
+};
+
+// Maintainerr's ServarrAction values that take the files away. UNMONITOR (3),
+// DO_NOTHING (4), UNMONITOR_SHOW_IF_EMPTY (6) and CHANGE_QUALITY_PROFILE (7)
+// leave the title watchable, so they are not "leaving".
+const REMOVING_ACTIONS = new Set([0, 1, 2, 5]);
+
+/** The collections whose members will be removed on a known day. */
+export function removingCollections(data) {
+  return (Array.isArray(data) ? data : []).filter((collection) =>
+    collection
+    && collection.isActive !== false
+    && REMOVING_ACTIONS.has(Number(collection.arrAction ?? 0))
+    && Number.isFinite(Number(collection.deleteAfterDays))
+    && collection.deleteAfterDays !== null);
+}
+
+/**
+ * Everything due to leave within `windowDays`, named from Radarr and Sonarr's
+ * libraries (Maintainerr's own records carry ids, not titles). A title in two
+ * collections counts once, at its earlier date. A title neither library knows
+ * cannot be named, so it is left out.
+ */
+export function normalizeLeavingSoon({ collections = [], mediaByCollection = new Map(), movies = [], series = [], now, windowDays = 14 }) {
+  const DAY = 24 * 60 * 60 * 1000;
+  const byTmdbMovie = new Map((Array.isArray(movies) ? movies : []).filter((movie) => movie?.tmdbId).map((movie) => [Number(movie.tmdbId), movie]));
+  const seriesList = Array.isArray(series) ? series : [];
+  const byTvdb = new Map(seriesList.filter((show) => show?.tvdbId).map((show) => [Number(show.tvdbId), show]));
+  const byTmdbShow = new Map(seriesList.filter((show) => show?.tmdbId).map((show) => [Number(show.tmdbId), show]));
+  const items = new Map();
+
+  for (const collection of collections) {
+    const isMovie = collection.type === "movie";
+    const isPlex = !collection.mediaServerType || collection.mediaServerType === "plex";
+
+    for (const media of mediaByCollection.get(collection.id) || []) {
+      const added = Date.parse(media?.addDate);
+
+      if (!Number.isFinite(added)) continue;
+
+      const leavesAt = added + Number(collection.deleteAfterDays) * DAY;
+
+      if (leavesAt > now + windowDays * DAY) continue;
+
+      const source = isMovie
+        ? byTmdbMovie.get(Number(media.tmdbId))
+        : byTvdb.get(Number(media.tvdbId)) || byTmdbShow.get(Number(media.tmdbId));
+
+      if (!source) continue;
+
+      const key = `${isMovie ? "movie" : "show"}:${source.id}`;
+      const existing = items.get(key);
+
+      if (existing && existing.leavesAt <= leavesAt) continue;
+
+      items.set(key, {
+        kind: isMovie ? "movie" : "show",
+        // A whole show, or only part of it (a season or some episodes).
+        scope: isMovie ? "movie" : collection.type === "show" ? "show" : "part",
+        title: String(source.title || ""),
+        year: source.year || null,
+        genres: Array.isArray(source.genres) ? source.genres : [],
+        tmdbId: source.tmdbId || null,
+        tvdbId: source.tvdbId || null,
+        poster: artworkUrl(source.images, "poster", 342),
+        backdrop: artworkUrl(source.images, "fanart", 780),
+        ratingKey: isPlex && media.mediaServerId ? String(media.mediaServerId) : null,
+        leavesAt: Math.max(leavesAt, now)
+      });
+    }
+  }
+
+  return [...items.values()].sort((a, b) => a.leavesAt - b.leavesAt);
+}

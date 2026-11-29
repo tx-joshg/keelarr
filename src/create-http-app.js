@@ -190,7 +190,7 @@ export function createHttpApp({
   const escapePage = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
   const newsletterAvailable = () => typeof keelarrApp.unsubscribeNewsletterViewer === "function";
 
-  app.use("/newsletter/unsubscribe", (_request, response, next) => {
+  app.use("/newsletter", (_request, response, next) => {
     response.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
     response.setHeader("Referrer-Policy", "no-referrer");
     response.setHeader("Cache-Control", "no-store");
@@ -225,7 +225,78 @@ export function createHttpApp({
         return;
       }
 
-      response.type("html").send(unsubscribePage("Unsubscribed", `<h1 style="font-size:24px;">You're unsubscribed</h1><p style="color:#a8a8a8;">You won't get the ${escapePage(result.server)} newsletter any more.</p>`));
+      const again = result.preferencesPath
+        ? `<p><a href="${escapePage(result.preferencesPath)}" style="color:#f2f2f2;">Changed your mind? Choose what you get instead.</a></p>`
+        : "";
+      response.type("html").send(unsubscribePage("Unsubscribed", `<h1 style="font-size:24px;">You're unsubscribed</h1><p style="color:#a8a8a8;">You won't get the ${escapePage(result.server)} newsletter any more.</p>${again}`));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  /**
+   * The viewer's preferences page: how often, which sections, or none at all.
+   * Like the unsubscribe page it opens only with a link signed for that one
+   * viewer, and it can change nothing but that viewer's own newsletter.
+   */
+  const CADENCE_WORDS = { weekly: "Every week", biweekly: "Every two weeks", monthly: "Once a month" };
+  const preferencesForm = (view, action, saved) => {
+    const accent = /^#[0-9a-f]{6}$/i.test(view.accent) ? view.accent : "#e3263b";
+    const label = "display:flex;align-items:center;gap:10px;padding:8px 0;font-size:16px;";
+    const box = `width:18px;height:18px;accent-color:${accent};`;
+    const cadence = view.cadenceOptions.length > 1
+      ? `<h2 style="font-size:17px;margin:28px 0 4px;">How often</h2>${view.cadenceOptions.map((option) => `<label style="${label}"><input type="radio" name="cadence" value="${escapePage(option)}" style="${box}" ${option === view.cadence ? "checked" : ""}>${escapePage(CADENCE_WORDS[option])}${option === view.serverCadence ? " <span style=\"color:#a8a8a8;\">(the usual)</span>" : ""}</label>`).join("")}`
+      : "";
+    const sections = view.sections.length
+      ? `<h2 style="font-size:17px;margin:28px 0 4px;">What's in it</h2>${view.sections.map((section) => `<label style="${label}"><input type="checkbox" name="sections" value="${escapePage(section.id)}" style="${box}" ${section.on ? "checked" : ""}>${escapePage(section.label)}</label>`).join("")}`
+      : "";
+
+    return unsubscribePage("Your newsletter", `
+      <h1 style="font-size:24px;margin-bottom:4px;">Your ${escapePage(view.server)} newsletter</h1>
+      <p style="color:#a8a8a8;margin-top:0;">Choose what you get. Only your own email changes.</p>
+      ${saved ? `<p style="background:#1f3a24;color:#cfe9d3;border-radius:4px;padding:10px 12px;">Saved.${view.subscribed ? "" : " You won't get the newsletter until you turn it back on here."}</p>` : ""}
+      <form method="post" action="${escapePage(action)}">
+        <label style="${label}font-weight:bold;"><input type="checkbox" name="subscribed" style="${box}" ${view.subscribed ? "checked" : ""}>Send me the newsletter</label>
+        ${cadence}
+        ${sections}
+        <div style="padding-top:24px;"><button type="submit" style="background:${accent};color:#fff;border:0;border-radius:4px;padding:12px 22px;font-size:16px;font-weight:bold;cursor:pointer;">Save</button></div>
+      </form>`);
+  };
+  const badLink = () => unsubscribePage("Link not recognised", "<h1 style=\"font-size:24px;\">This link doesn't work</h1><p style=\"color:#a8a8a8;\">It may have been copied incompletely. Use the link in your latest email.</p>");
+  const preferencesAvailable = () => typeof keelarrApp.describeNewsletterPreferences === "function";
+
+  app.get("/newsletter/preferences", async (request, response, next) => {
+    try {
+      const viewerId = String(request.query.u || "");
+      const token = String(request.query.t || "");
+      const view = preferencesAvailable() ? await keelarrApp.describeNewsletterPreferences(viewerId, token) : null;
+
+      if (!view) {
+        response.status(404).type("html").send(badLink());
+        return;
+      }
+
+      const action = `/newsletter/preferences?${new URLSearchParams({ u: viewerId, t: token })}`;
+      response.type("html").send(preferencesForm(view, action, false));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  app.post("/newsletter/preferences", express.urlencoded({ extended: false, limit: "4kb", parameterLimit: 20 }), async (request, response, next) => {
+    try {
+      const viewerId = String(request.query.u || "");
+      const token = String(request.query.t || "");
+      const result = preferencesAvailable() ? await keelarrApp.saveNewsletterPreferences(viewerId, token, request.body || {}) : { ok: false };
+
+      if (!result.ok) {
+        response.status(404).type("html").send(badLink());
+        return;
+      }
+
+      const view = await keelarrApp.describeNewsletterPreferences(viewerId, token);
+      const action = `/newsletter/preferences?${new URLSearchParams({ u: viewerId, t: token })}`;
+      response.type("html").send(preferencesForm(view, action, true));
     } catch (error) {
       next(error);
     }
@@ -267,7 +338,10 @@ export function createHttpApp({
     }
   });
 
-  app.use(express.static(publicDir));
+  // Revalidated on every load, so the page picks up a new release at once
+  // instead of running the old script against the new server. Unchanged files
+  // still come back as a cheap 304.
+  app.use(express.static(publicDir, { setHeaders: (response) => response.setHeader("Cache-Control", "no-cache") }));
 
   app.get("/api/state", async (request, response, next) => {
     try {
