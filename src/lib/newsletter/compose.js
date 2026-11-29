@@ -261,12 +261,14 @@ export function describeLeaving(leavesAt, now) {
  * they asked for, then the rest by date. Movies they have finished are left
  * out, so nobody is nagged about what they have already seen.
  */
-function buildLeavingSoon({ leaving, history, requests, watched, now, limit, links }) {
+function buildLeavingSoon({ leaving, history, movieHistory, requests, watched, now, limit, links }) {
   if (!leaving.length) {
     return null;
   }
 
-  const movieRows = history.filter((row) => row.kind === "movie");
+  // Their whole movie history when it was fetched, so a movie finished a year
+  // ago still counts as finished.
+  const movieRows = (movieHistory || history).filter((row) => row.kind === "movie");
 
   // The same movie: by Plex id when both sides have one, else by title and
   // year when both have a year, and by title alone only as a last resort, so
@@ -346,6 +348,7 @@ export function composeNewsletter({
   shows = [],
   requests = null,
   history = [],
+  movieHistory = null,
   stats = null,
   upNext = [],
   leaving = [],
@@ -473,7 +476,7 @@ export function composeNewsletter({
     continueWatching = items.length ? { items } : null;
   }
 
-  const leavingSoon = sections.leavingSoon ? buildLeavingSoon({ leaving, history, requests, watched, now, limit, links }) : null;
+  const leavingSoon = sections.leavingSoon ? buildLeavingSoon({ leaving, history, movieHistory, requests, watched, now, limit, links }) : null;
 
   const statsSection = sections.stats ? buildStats({ stats, history, now, tz }) : null;
 

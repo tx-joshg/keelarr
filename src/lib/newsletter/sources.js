@@ -73,7 +73,16 @@ export const tautulliApi = {
     user_id: String(userId),
     query_days: "90,180,0"
   }),
-  recentlyAdded: (base, key, count = 200) => tautulliRequest(base, key, "get_recently_added", { count: String(count) })
+  recentlyAdded: (base, key, count = 200) => tautulliRequest(base, key, "get_recently_added", { count: String(count) }),
+  // Every movie they ever played, for "have they finished it" beyond the
+  // 90 days the rest of the email looks at.
+  movieHistory: (base, key, userId) => tautulliRequest(base, key, "get_history", {
+    user_id: String(userId),
+    media_type: "movie",
+    length: "5000",
+    order_column: "date",
+    order_dir: "desc"
+  })
 };
 
 /**

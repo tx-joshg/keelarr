@@ -684,6 +684,10 @@ test("leaving soon puts what they started first, and leaves out what they finish
   const after = composeNewsletter({ ...base, history: finished, leaving });
   assert.ok(!after.leavingSoon.items.some((item) => item.title === "The Quiet Year"));
 
+  // Finished long ago, outside the 90 days the rest of the email reads.
+  const old = normalizeHistory({ data: [historyRow({ percent_complete: 100, watched_status: 1, date: Math.floor((SUNDAY_0905 - 400 * DAY) / 1000) })] });
+  assert.ok(!composeNewsletter({ ...base, movieHistory: old, leaving }).leavingSoon.items.some((item) => item.title === "The Quiet Year"));
+
   // Finishing a different movie of the same name hides nothing.
   const otherDune = normalizeHistory({ data: [historyRow({ rating_key: "999", year: 1984, percent_complete: 100, watched_status: 1 })] });
   assert.ok(composeNewsletter({ ...base, history: otherDune, leaving }).leavingSoon.items.some((item) => item.title === "The Quiet Year"));
@@ -730,6 +734,7 @@ test("a viewer's choices are saved only with their own link, and only within wha
 
   await service.savePreferences("11", token, { cadence: "biweekly" });
   assert.ok(state().users["11"].unsubscribedAt, "leaving the box unticked unsubscribes");
+  assert.equal(state().users["11"].prefs.sections.stats, false, "and keeps the rest of their choices");
 
   await service.savePreferences("11", token, { subscribed: "on" });
   assert.equal(state().users["11"].unsubscribedAt, undefined, "and ticking it again turns it back on");
@@ -796,4 +801,17 @@ test("the preferences page opens only with a good link and saves on POST", async
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+test("a viewer's opt-out survives the operator hiding that section for a while", async () => {
+  const overrides = {};
+  const { service, state } = stubService({ configOverrides: overrides });
+  const token = signViewerToken("s".repeat(64), "preferences", "11");
+
+  await service.savePreferences("11", token, { subscribed: "on", sections: ["hero", "newMovies", "newTv", "continueWatching", "leavingSoon"] });
+  assert.equal(state().users["11"].prefs.sections.stats, false);
+
+  overrides.sections = { stats: false };
+  await service.savePreferences("11", token, { subscribed: "on", cadence: "monthly", sections: ["hero", "newMovies", "newTv", "continueWatching", "leavingSoon"] });
+  assert.equal(state().users["11"].prefs.sections.stats, false);
 });

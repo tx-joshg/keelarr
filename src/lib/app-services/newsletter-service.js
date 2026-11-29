@@ -497,8 +497,18 @@ export class NewsletterService {
       }
     }
 
+    // Only when a movie is leaving does it matter whether they finished one
+    // long ago, so the full movie history is fetched only then.
+    let movieHistory = null;
+
+    if (shared.leaving?.some((item) => item.kind === "movie") && this.tautulli.movieHistory) {
+      const all = await this.tautulli.movieHistory(tautulli.baseUrl, tautulli.key, viewer.id);
+      movieHistory = all.ok ? normalizeHistory(all.data) : null;
+    }
+
     return {
       history: rows,
+      movieHistory,
       stats: stats.ok ? normalizeWatchStats(stats.data) : null,
       upNext
     };
@@ -528,6 +538,7 @@ export class NewsletterService {
       shows: shared.shows,
       requests: shared.requests.get(viewer.id) || null,
       history: perViewer.history,
+      movieHistory: perViewer.movieHistory,
       stats: perViewer.stats,
       upNext: perViewer.upNext,
       artIndex: shared.artIndex,
@@ -862,9 +873,12 @@ export class NewsletterService {
     const config = await this.readConfig();
     const offered = SECTION_IDS.filter((section) => config.sections[section]);
     const chosen = new Set([].concat(form.sections ?? []).map(String));
+    // A section the operator has off is not on the page, so the viewer's
+    // earlier choice for it is kept rather than lost on this save.
+    const stored = normalizeViewerPrefs((await this.readState()).users[id]?.prefs, config).sections;
     const prefs = normalizeViewerPrefs({
       cadence: String(form.cadence || ""),
-      sections: Object.fromEntries(offered.map((section) => [section, chosen.has(section)]))
+      sections: { ...stored, ...Object.fromEntries(offered.map((section) => [section, chosen.has(section)])) }
     }, config);
     const subscribed = form.subscribed === "on" || form.subscribed === true;
     let changedSubscription = false;
