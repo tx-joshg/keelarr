@@ -475,7 +475,12 @@ export class NewsletterService {
     const [connection, config, state, secrets] = await Promise.all([this.connect(settings), this.readConfig(), this.readState(), this.readSecrets()]);
     const now = this.now();
     const users = await this.tautulli.users(connection.apps.tautulli.baseUrl, connection.apps.tautulli.key);
-    const viewer = normalizeTautulliUsers(users.ok ? users.data : []).find((item) => item.id === String(viewerId));
+
+    if (!users.ok) {
+      throw new KeelarrError(`Tautulli did not list the viewers: ${users.error}`, { statusCode: 502 });
+    }
+
+    const viewer = normalizeTautulliUsers(users.data).find((item) => item.id === String(viewerId));
 
     if (!viewer) {
       throw new KeelarrError("That viewer is not on this Plex server.", { statusCode: 404 });
@@ -562,7 +567,14 @@ export class NewsletterService {
       connection = await this.connect(settings);
       const state = await this.readState();
       const usersResult = await this.tautulli.users(connection.apps.tautulli.baseUrl, connection.apps.tautulli.key);
-      const viewers = normalizeTautulliUsers(usersResult.ok ? usersResult.data : []);
+
+      // An empty list here would read as "nobody chosen" and quietly use up
+      // a scheduled run.
+      if (!usersResult.ok) {
+        throw new KeelarrError(`Tautulli did not list the viewers: ${usersResult.error}`, { statusCode: 502 });
+      }
+
+      const viewers = normalizeTautulliUsers(usersResult.data);
       recipients = viewers.filter((viewer) => this.describeViewer(viewer, config, state).status === "included");
       shared = await this.gatherShared(connection, this.oldestSince(recipients, config, state, now));
       const warnings = connection.warnings.length ? ` ${connection.warnings.join(" ")}` : "";

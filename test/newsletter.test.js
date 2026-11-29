@@ -161,6 +161,27 @@ test("new movies leave out upgrades and use small TMDB artwork", () => {
   assert.equal(artworkUrl([{ coverType: "poster", remoteUrl: "/MediaCover/1/poster.jpg" }], "poster", 342), null);
 });
 
+test("a title that arrived and was then upgraded still counts as new, from its first arrival", () => {
+  const movies = normalizeMovieImports([
+    { eventType: "downloadFolderImported", movieId: 4, date: "2026-11-24T10:00:00Z", movie: { title: "Kite Season", tmdbId: 504, images: [] } },
+    { eventType: "downloadFolderImported", movieId: 4, date: "2026-11-27T10:00:00Z", movie: { title: "Kite Season", tmdbId: 504, images: [] } },
+    { eventType: "movieFileDeleted", movieId: 4, date: "2026-11-27T10:00:01Z", data: { reason: "Upgrade" } }
+  ]);
+
+  assert.deepEqual(movies.map((movie) => [movie.title, movie.importedAt]), [["Kite Season", Date.parse("2026-11-24T10:00:00Z")]]);
+
+  const series = { title: "Harbor Lights", tvdbId: 900, images: [] };
+  const episode = { seasonNumber: 1, episodeNumber: 1, title: "Pilot" };
+  const shows = normalizeEpisodeImports([
+    { eventType: "downloadFolderImported", seriesId: 7, episodeId: 71, date: "2026-11-24T10:00:00Z", series, episode },
+    { eventType: "downloadFolderImported", seriesId: 7, episodeId: 71, date: "2026-11-27T10:00:00Z", series, episode },
+    { eventType: "episodeFileDeleted", seriesId: 7, episodeId: 71, date: "2026-11-27T10:00:00Z", data: { reason: "Upgrade" } }
+  ]);
+
+  assert.equal(shows.length, 1);
+  assert.equal(shows[0].episodes.length, 1);
+});
+
 test("new episodes are grouped by show and described the short way", () => {
   const series = { title: "Harbor Lights", tvdbId: 900, added: "2025-01-01T00:00:00Z", images: poster("hl") };
   const shows = normalizeEpisodeImports([1, 2, 3, 4].map((number) => ({
@@ -458,6 +479,20 @@ test("new movies are kept for the next email when Radarr fails on this one", asy
   assert.equal(windows.moviesSince, Date.parse("2026-11-15T15:05:00.000Z"));
   assert.equal(windows.showsSince, Date.parse("2026-11-22T15:05:00.000Z"));
   assert.equal(ok.service.oldestSince([{ id: "11" }], config({}), ok.state(), SUNDAY_0905), Date.parse("2026-11-15T15:05:00.000Z"));
+});
+
+test("a send fails out loud when Tautulli cannot list the viewers", async () => {
+  const { service, sent } = stubService();
+  const users = service.tautulli.users;
+  let calls = 0;
+  service.tautulli.users = async (...args) => (calls++ === 0 ? { ok: false, error: "Tautulli timed out." } : users(...args));
+
+  const job = service.startSend({ trigger: "manual" });
+  await service.jobs.settled(job.id);
+
+  assert.equal(job.status, "failed");
+  assert.match(JSON.stringify(job.error), /did not list the viewers/);
+  assert.deepEqual(sent, []);
 });
 
 test("one failed delivery is recorded without stopping the others", async () => {

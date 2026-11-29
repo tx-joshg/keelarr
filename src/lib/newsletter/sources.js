@@ -244,17 +244,32 @@ export function titleKey(title, year = null) {
 }
 
 /**
- * Removes upgrades. Swapping a file for a better copy is an import too, and
+ * Recognises upgrades. Swapping a file for a better copy is an import too, and
  * nobody wants "new this week" to mean "now in 4K". Radarr and Sonarr record
  * the file the upgrade replaced as deleted for reason "Upgrade", in the same
- * history, so the pair is recognisable.
+ * history and at the moment of the new import, so an import with such a
+ * deletion beside it is the upgrade. The title's first arrival, earlier, is
+ * still an arrival.
  */
-function upgradedIds(records, idField) {
-  return new Set(
-    records
-      .filter((record) => /FileDeleted$/.test(String(record?.eventType)) && String(record?.data?.reason) === "Upgrade")
-      .map((record) => record[idField])
-  );
+const UPGRADE_PAIR_MS = 5 * 60 * 1000;
+
+function upgradeDetector(records, idField) {
+  const deletions = new Map();
+
+  for (const record of records) {
+    if (/FileDeleted$/.test(String(record?.eventType)) && String(record?.data?.reason) === "Upgrade") {
+      const at = Date.parse(record.date);
+      if (!Number.isFinite(at)) continue;
+      const times = deletions.get(record[idField]) || [];
+      times.push(at);
+      deletions.set(record[idField], times);
+    }
+  }
+
+  return (record) => {
+    const at = Date.parse(record.date);
+    return (deletions.get(record[idField]) || []).some((time) => Math.abs(time - at) <= UPGRADE_PAIR_MS);
+  };
 }
 
 function isImport(record) {
@@ -263,11 +278,11 @@ function isImport(record) {
 
 export function normalizeMovieImports(records) {
   const list = Array.isArray(records) ? records : [];
-  const upgraded = upgradedIds(list, "movieId");
+  const isUpgrade = upgradeDetector(list, "movieId");
   const movies = new Map();
 
   for (const record of list) {
-    if (!isImport(record) || upgraded.has(record.movieId) || !record.movie) {
+    if (!isImport(record) || isUpgrade(record) || !record.movie) {
       continue;
     }
 
@@ -297,11 +312,11 @@ export function normalizeMovieImports(records) {
 
 export function normalizeEpisodeImports(records, { since = 0 } = {}) {
   const list = Array.isArray(records) ? records : [];
-  const upgraded = upgradedIds(list, "episodeId");
+  const isUpgrade = upgradeDetector(list, "episodeId");
   const shows = new Map();
 
   for (const record of list) {
-    if (!isImport(record) || upgraded.has(record.episodeId) || !record.series || !record.episode) {
+    if (!isImport(record) || isUpgrade(record) || !record.series || !record.episode) {
       continue;
     }
 
