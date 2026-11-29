@@ -22,6 +22,8 @@ import { ensureSharedNetwork, inspectContainers } from "../runtimes/index.js";
 import {
   arrApi,
   bazarrApi,
+  maintainerrApi,
+  maintainerrTarget,
   probeJellyfin,
   probeQbittorrent,
   probeSeerr,
@@ -42,6 +44,7 @@ import {
   reconcileApplication,
   reconcileDownloadClient,
   reconcileIndexerProxy,
+  reconcileMaintainerrTarget,
   reconcileRootFolder,
   reconcileSeerrServer,
   reconcileSettingsLink
@@ -64,6 +67,7 @@ export const WIRING_STEPS = [
   { name: "proxies", label: "Give Prowlarr its challenge solver" },
   { name: "subtitles", label: "Point Bazarr at the library apps" },
   { name: "requests", label: "Point Seerr at the library apps" },
+  { name: "cleanup", label: "Point Maintainerr at the stack" },
   { name: "verify", label: "Run each app's own connection tests" }
 ];
 
@@ -205,6 +209,7 @@ export class WiringService {
     readApiKeyImpl = readApiKey,
     readContainerFileImpl = readContainerFile,
     bazarrApiImpl = bazarrApi,
+    maintainerrApiImpl = maintainerrApi,
     probeJellyfinImpl = probeJellyfin,
     probeQbittorrentImpl = probeQbittorrent,
     probeSeerrImpl = probeSeerr,
@@ -228,6 +233,7 @@ export class WiringService {
     this.readApiKey = readApiKeyImpl;
     this.readContainerFile = readContainerFileImpl;
     this.bazarrApi = bazarrApiImpl;
+    this.maintainerrApi = maintainerrApiImpl;
     this.probeJellyfin = probeJellyfinImpl;
     this.probeQbittorrent = probeQbittorrentImpl;
     this.probeSeerr = probeSeerrImpl;
@@ -398,7 +404,8 @@ export class WiringService {
       ...this.checkProwlarrApplications(services, endpoints, current, hostAddress),
       ...this.checkIndexerProxy(services, endpoints, current, hostAddress),
       ...this.checkBazarrLinks(services, endpoints, current, hostAddress),
-      ...this.checkSeerrLinks(services, endpoints, current, hostAddress)
+      ...this.checkSeerrLinks(services, endpoints, current, hostAddress),
+      ...this.checkMaintainerrLinks(services, endpoints, current, hostAddress)
     ];
     const rootFolders = this.checkRootFolders(services, current, mounts, settings);
     const pathMappings = this.checkPathMappings(services, endpoints, mounts, hostAddress, downloadDirs?.completeDir);
@@ -620,6 +627,9 @@ export class WiringService {
         ),
         requests: gathered.report.links.filter(
           (link) => link.kind === "request-source" && link.state === RECONCILE_STATE.ABSENT
+        ),
+        cleanup: gathered.report.links.filter(
+          (link) => link.kind === "cleanup-source" && link.state === RECONCILE_STATE.ABSENT
         )
       };
       const total =
@@ -628,7 +638,8 @@ export class WiringService {
         actionable.rootFolders.length +
         actionable.proxies.length +
         actionable.subtitles.length +
-        actionable.requests.length;
+        actionable.requests.length +
+        actionable.cleanup.length;
 
       if (total === 0) {
         unchanged = this.describeNothingToDo(gathered.report);
@@ -682,6 +693,7 @@ export class WiringService {
     await this.applyIndexerProxies(ctx, plan, created, skipped, logger);
     await this.applySubtitleLinks(ctx, plan, created, logger);
     await this.applySeerrLinks(ctx, plan, created, logger);
+    await this.applyMaintainerrLinks(ctx, plan, created, logger);
 
     const verification = await ctx.step("verify", async () => {
       const results = [];
@@ -1231,6 +1243,69 @@ export class WiringService {
   }
 
   /**
+   * Points Maintainerr at Radarr, Sonarr and Seerr.
+   *
+   * Maintainerr has no API key of its own, so the only keys involved are the
+   * targets'. Each one is tested through Maintainerr before it is saved: the
+   * test runs from inside Maintainerr's container, which is the only position
+   * that proves the address it will actually use.
+   */
+  async applyMaintainerrLinks(ctx, plan, created, logger) {
+    const { actionable, current, keys } = plan;
+
+    if (actionable.cleanup.length === 0) {
+      ctx.skip("cleanup", "Maintainerr already points at the stack, or is not part of it.");
+      return;
+    }
+
+    await ctx.step("cleanup", async () => {
+      const failedBefore = this.outcome.failed.length;
+      const base = current.get("maintainerr")?.baseUrl;
+
+      for (const link of actionable.cleanup) {
+        const label = `Maintainerr → ${link.targetName}`;
+        const targetKey = keys.get(link.target);
+        const { kind, shape } = maintainerrTarget(link.target);
+
+        if (!targetKey) {
+          this.outcome.failed.push({
+            label,
+            reason: `${link.targetName}'s API key could not be read, so Maintainerr cannot be pointed at it.`
+          });
+          continue;
+        }
+
+        const url = link.address.url;
+        const body =
+          shape === "list" ? { serverName: link.targetName, url, apiKey: targetKey } : { url, api_key: targetKey };
+        const tested = await this.maintainerrApi.test(base, kind, body);
+
+        if (!tested.ok) {
+          this.outcome.failed.push({ label, reason: tested.error });
+          continue;
+        }
+
+        const result = await this.maintainerrApi.save(base, kind, body);
+
+        // A list entry comes back with the id it was stored under; without one
+        // Maintainerr took the request and kept nothing.
+        if (!result.ok || (shape === "list" && !Number.isFinite(Number(result.data?.data?.id)))) {
+          this.outcome.failed.push({
+            label,
+            reason: result.ok ? "Maintainerr accepted the server but did not store it." : result.error
+          });
+          continue;
+        }
+
+        created.push({ serviceId: "maintainerr", label });
+        logger.info("wiring.created", { label });
+      }
+
+      return { detail: this.describeOutcome(actionable.cleanup.length, failedBefore) };
+    });
+  }
+
+  /**
    * Test, then write.
    *
    * Arr apps validate on save too, so this is not the only guard — but testing
@@ -1342,6 +1417,27 @@ export class WiringService {
         entry.setupComplete = probe.setupComplete;
         entry.version = probe.version;
         entry.error = probe.error;
+        current.set(service.id, entry);
+        continue;
+      }
+
+      if (service.id === "maintainerr" && link.ok) {
+        // No key to read: Maintainerr's settings API is unauthenticated. Every
+        // target list has to be readable before any of them is trusted, for
+        // the same reason as Seerr — an unreadable list must mean unknown, not
+        // nothing-configured.
+        const kinds = ["radarr", "sonarr", "seerr"];
+        const lists = await Promise.all(kinds.map((kind) => this.maintainerrApi.list(link.baseUrl, kind)));
+        entry.maintainerrTargets = Object.fromEntries(kinds.map((kind, index) => [kind, lists[index].ok ? lists[index].data : []]));
+        entry.reachable = lists.every((result) => result.ok);
+        entry.error = entry.reachable ? null : lists.find((result) => !result.ok).error;
+
+        if (entry.reachable) {
+          entry.mediaServerReady = await this.maintainerrApi.mediaServerReady(link.baseUrl);
+        } else {
+          entry.starting = isStillStarting(endpoint, this.now());
+        }
+
         current.set(service.id, entry);
         continue;
       }
@@ -1874,6 +1970,62 @@ export class WiringService {
           address: { baseUrl: link.baseUrl, host: link.host, port: link.port, strategy: link.strategy },
           addressReason: link.reason,
           actual: result.target ? { hostname: result.target.hostname, port: result.target.port } : null,
+          changes: result.changes,
+          reason: result.reason,
+          test: null
+        };
+      });
+  }
+
+  /**
+   * Maintainerr's links to Radarr, Sonarr and Seerr.
+   *
+   * Reconciled on URL, which is all Maintainerr identifies a server by. Seerr
+   * is one block rather than a list, so a Seerr already set to some other URL
+   * reads as drift and is left alone like every other drift.
+   */
+  checkMaintainerrLinks(services, endpoints, current, hostAddress) {
+    if (!services.some((service) => service.id === "maintainerr")) {
+      return [];
+    }
+
+    const app = current.get("maintainerr");
+
+    return services
+      .filter((service) => Boolean(maintainerrTarget(service.id)))
+      .map((service) => {
+        const { kind } = maintainerrTarget(service.id);
+        const base = {
+          id: `maintainerr->${service.id}:cleanup`,
+          kind: "cleanup-source",
+          source: "maintainerr",
+          sourceName: "Maintainerr",
+          target: service.id,
+          targetName: service.name
+        };
+
+        if (!app?.reachable) {
+          return { ...base, ...unreadable(app, "Keelarr could not read Maintainerr's configuration.") };
+        }
+
+        const link = resolveLink(endpoints.get("maintainerr"), endpoints.get(service.id), { hostAddress });
+
+        if (!link.ok) {
+          return { ...base, state: "blocked", reason: link.reason, address: null };
+        }
+
+        const url = `http://${link.host}:${link.port}`;
+        const result = reconcileMaintainerrTarget(app.maintainerrTargets?.[kind] || [], {
+          appName: service.name,
+          url
+        });
+
+        return {
+          ...base,
+          state: result.state,
+          address: { baseUrl: link.baseUrl, url, host: link.host, port: link.port, strategy: link.strategy },
+          addressReason: link.reason,
+          actual: result.target ? { url: result.target.url } : null,
           changes: result.changes,
           reason: result.reason,
           test: null

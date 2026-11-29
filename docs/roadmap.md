@@ -63,7 +63,10 @@ Stated so nobody spends time rediscovering them:
   was gone, its own database still points at the old one. The wiring check
   reports this as drift for apps with an API; for Trailarr and Ombi it can only
   warn, because correcting it would mean writing into their schema.
-- **Trailarr, Ombi, Tautulli and Maintainerr are not wired.** They are deployed,
+- **Maintainerr is wired to Radarr, Sonarr and Seerr** through its own settings
+  API. Signing it in to Plex or Jellyfin stays with the operator, because that
+  takes their media server account; the wiring check links straight to the page.
+- **Trailarr, Ombi and Tautulli are not wired.** They are deployed,
   health-checked and monitored. Their settings live in SQLite with no documented
   write API, and writing into another app's schema is out of scope — it breaks
   on their next migration and Keelarr would own the corruption.

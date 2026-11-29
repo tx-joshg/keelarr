@@ -251,3 +251,21 @@ export function reconcileSeerrServer(existing = [], desired) {
     }
   });
 }
+
+/**
+ * A Radarr, Sonarr or Seerr entry in Maintainerr.
+ *
+ * Matched on the URL, which is the only thing Maintainerr identifies a server
+ * by: `serverName` is free text the operator types. Maintainerr lowercases and
+ * strips trailing slashes from what it stores, so the comparison does too.
+ */
+export function reconcileMaintainerrTarget(existing = [], desired) {
+  const candidates = (existing || []).filter((entry) => entry?.url);
+
+  return reconcile({
+    candidates,
+    describe: `${desired.appName} in Maintainerr`,
+    matches: (entry) => normalizeUrl(entry.url) === normalizeUrl(desired.url),
+    describeChanges: (entry) => [{ field: "url", from: entry?.url ?? null, to: desired.url }]
+  });
+}

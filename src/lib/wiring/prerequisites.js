@@ -27,7 +27,9 @@ const SETTINGS_PATH = {
   // Where Radarr and Sonarr are listed. Safe to use for the first-run
   // prerequisite too: Seerr redirects anyone who has not finished the wizard to
   // /setup from wherever they land, so this self-corrects.
-  seerr: "/settings/services"
+  seerr: "/settings/services",
+  // Where Maintainerr itself sends anyone who has not connected a media server.
+  maintainerr: "/services/media-server"
 };
 
 export function settingsLinkFor(serviceId, appUrl) {
@@ -158,6 +160,22 @@ export function findMissingPrerequisites({ apps, services, appUrls = {} }) {
       summary: "Seerr has not been set up yet — it still needs to be signed in to a media server.",
       consequence: "Nobody can request anything, and Keelarr cannot connect it to Radarr or Sonarr, until that is done.",
       link: settingsLinkFor("seerr", appUrls.seerr)
+    });
+  }
+
+  const cleanup = apps.get("maintainerr");
+
+  // Signing Maintainerr in to Plex or Jellyfin takes the operator's own media
+  // server account, which Keelarr never holds. Radarr, Sonarr and Seerr are
+  // wired regardless; only this part is theirs.
+  if (has("maintainerr") && cleanup?.reachable && cleanup.mediaServerReady === false) {
+    missing.push({
+      serviceId: "maintainerr",
+      name: "Maintainerr",
+      requirement: "media-server",
+      summary: "Maintainerr is not signed in to your media server yet. Open it, choose Plex or Jellyfin, sign in with your admin account, pick your server, then press Save Changes.",
+      consequence: "Keelarr connects Radarr, Sonarr and Seerr for you, but Maintainerr cannot see your libraries or run cleanup rules until this one step is done.",
+      link: settingsLinkFor("maintainerr", appUrls.maintainerr)
     });
   }
 
