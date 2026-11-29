@@ -267,16 +267,19 @@ function buildLeavingSoon({ leaving, history, requests, watched, now, limit, lin
   }
 
   const movieRows = history.filter((row) => row.kind === "movie");
-  const finished = new Set();
-  const started = new Set();
 
-  for (const row of movieRows) {
-    const keys = [row.ratingKey && `rk:${row.ratingKey}`, `t:${titleKey(row.title, row.year)}`, `t:${titleKey(row.title)}`].filter(Boolean);
-    const target = row.watched || row.percent >= FINISHED ? finished : row.percent >= STARTED ? started : null;
-    for (const key of keys) target?.add(key);
-  }
-
-  const has = (set, item) => (item.ratingKey && set.has(`rk:${item.ratingKey}`)) || set.has(`t:${titleKey(item.title, item.year)}`) || set.has(`t:${titleKey(item.title)}`);
+  // The same movie: by Plex id when both sides have one, else by title and
+  // year when both have a year, and by title alone only as a last resort, so
+  // finishing Dune (1984) does not hide Dune (2021).
+  const sameMovie = (row, item) => {
+    if (row.ratingKey && item.ratingKey) return String(row.ratingKey) === String(item.ratingKey);
+    if (row.year && item.year) return titleKey(row.title, row.year) === titleKey(item.title, item.year);
+    return titleKey(row.title) === titleKey(item.title);
+  };
+  const isFinished = (row) => row.watched || row.percent >= FINISHED;
+  const has = (state, item) => movieRows.some((row) => sameMovie(row, item) && (state === "finished" ? isFinished(row) : !isFinished(row) && row.percent >= STARTED));
+  const finished = "finished";
+  const started = "started";
 
   const ranked = leaving
     .filter((item) => item.kind !== "movie" || !has(finished, item))

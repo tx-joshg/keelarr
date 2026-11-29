@@ -684,6 +684,10 @@ test("leaving soon puts what they started first, and leaves out what they finish
   const after = composeNewsletter({ ...base, history: finished, leaving });
   assert.ok(!after.leavingSoon.items.some((item) => item.title === "The Quiet Year"));
 
+  // Finishing a different movie of the same name hides nothing.
+  const otherDune = normalizeHistory({ data: [historyRow({ rating_key: "999", year: 1984, percent_complete: 100, watched_status: 1 })] });
+  assert.ok(composeNewsletter({ ...base, history: otherDune, leaving }).leavingSoon.items.some((item) => item.title === "The Quiet Year"));
+
   // A stranger's movie leaving is not reason enough to send an email.
   const quiet = composeNewsletter({ ...base, movies: [], shows: [], history: [], upNext: [], leaving });
   assert.equal(quiet.isEmpty, true);
