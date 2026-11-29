@@ -405,7 +405,7 @@ export class WiringService {
       ...this.checkIndexerProxy(services, endpoints, current, hostAddress),
       ...this.checkBazarrLinks(services, endpoints, current, hostAddress),
       ...this.checkSeerrLinks(services, endpoints, current, hostAddress),
-      ...this.checkMaintainerrLinks(services, endpoints, current, hostAddress)
+      ...this.checkMaintainerrLinks(services, endpoints, current, hostAddress, keys)
     ];
     const rootFolders = this.checkRootFolders(services, current, mounts, settings);
     const pathMappings = this.checkPathMappings(services, endpoints, mounts, hostAddress, downloadDirs?.completeDir);
@@ -1243,7 +1243,7 @@ export class WiringService {
   }
 
   /**
-   * Points Maintainerr at Radarr, Sonarr and Seerr.
+   * Points Maintainerr at Radarr, Sonarr, Seerr and Tautulli.
    *
    * Maintainerr has no API key of its own, so the only keys involved are the
    * targets'. Each one is tested through Maintainerr before it is saved: the
@@ -1426,7 +1426,7 @@ export class WiringService {
         // target list has to be readable before any of them is trusted, for
         // the same reason as Seerr — an unreadable list must mean unknown, not
         // nothing-configured.
-        const kinds = ["radarr", "sonarr", "seerr"];
+        const kinds = ["radarr", "sonarr", "seerr", "tautulli"];
         const lists = await Promise.all(kinds.map((kind) => this.maintainerrApi.list(link.baseUrl, kind)));
         entry.maintainerrTargets = Object.fromEntries(kinds.map((kind, index) => [kind, lists[index].ok ? lists[index].data : []]));
         entry.reachable = lists.every((result) => result.ok);
@@ -1978,13 +1978,13 @@ export class WiringService {
   }
 
   /**
-   * Maintainerr's links to Radarr, Sonarr and Seerr.
+   * Maintainerr's links to Radarr, Sonarr, Seerr and Tautulli.
    *
    * Reconciled on URL, which is all Maintainerr identifies a server by. Seerr
    * is one block rather than a list, so a Seerr already set to some other URL
    * reads as drift and is left alone like every other drift.
    */
-  checkMaintainerrLinks(services, endpoints, current, hostAddress) {
+  checkMaintainerrLinks(services, endpoints, current, hostAddress, keys = new Map()) {
     if (!services.some((service) => service.id === "maintainerr")) {
       return [];
     }
@@ -2006,6 +2006,17 @@ export class WiringService {
 
         if (!app?.reachable) {
           return { ...base, ...unreadable(app, "Keelarr could not read Maintainerr's configuration.") };
+        }
+
+        // Tautulli's API can be switched off, and then there is no key to hand
+        // over. Said here, once, rather than failing the job on every run.
+        if (service.id === "tautulli" && !keys.get("tautulli")) {
+          return {
+            ...base,
+            state: "blocked",
+            reason: "Keelarr could not read an API key from Tautulli. Turn on its API under Settings, Web Interface, then check again.",
+            address: null
+          };
         }
 
         const link = resolveLink(endpoints.get("maintainerr"), endpoints.get(service.id), { hostAddress });

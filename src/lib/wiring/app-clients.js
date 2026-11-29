@@ -583,13 +583,14 @@ async function maintainerrRequest(baseUrl, path, { method = "GET", body = null, 
  * The apps Maintainerr can be pointed at, and how it stores each one.
  *
  * Radarr and Sonarr are lists — Maintainerr holds several of each, identified
- * by URL. Seerr is a single block in its main settings. Tautulli and Ombi are
- * absent only because Keelarr does not read their API keys.
+ * by URL. Seerr and Tautulli are single blocks. Ombi is absent only because
+ * Keelarr cannot read its API key.
  */
 const MAINTAINERR_TARGETS = Object.freeze({
   radarr: { kind: "radarr", shape: "list" },
   sonarr: { kind: "sonarr", shape: "list" },
-  seerr: { kind: "seerr", shape: "single" }
+  seerr: { kind: "seerr", shape: "single" },
+  tautulli: { kind: "tautulli", shape: "single" }
 });
 
 export function maintainerrTarget(serviceId) {

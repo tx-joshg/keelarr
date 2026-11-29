@@ -21,7 +21,8 @@ const RADARR_KEY = "0123456789abcdef0123456789abcdef";
 const SONARR_KEY = "fedcba9876543210fedcba9876543210";
 const SEERR_KEY = "MTc2MDAwMDAwMDAwMGE0ZTNmYzEtNGE5Yi00ZjAwLTljMWEtYmIyMmNjMzM0NDU1";
 const LONG_AGO = "2026-08-01T00:00:00.000Z";
-const PORTS = { radarr: 7878, sonarr: 8989, seerr: 5055, maintainerr: 6246 };
+const PORTS = { radarr: 7878, sonarr: 8989, seerr: 5055, tautulli: 8181, maintainerr: 6246 };
+const TAUTULLI_KEY = "abcdefabcdefabcdefabcdefabcdefab";
 
 // --- reconcile ---
 
@@ -112,7 +113,7 @@ function createHarness(overrides = {}) {
     readApiKeyImpl: async (_settings, target) => ({
       key: (overrides.unreadableKeys || []).includes(target.id)
         ? null
-        : { radarr: RADARR_KEY, sonarr: SONARR_KEY, seerr: SEERR_KEY }[target.id] || null,
+        : { radarr: RADARR_KEY, sonarr: SONARR_KEY, seerr: SEERR_KEY, tautulli: TAUTULLI_KEY }[target.id] || null,
       descriptor: { found: true, state: "found", source: "x", fingerprint: "aabbccdd" },
       downloadSettings: null
     }),
@@ -246,4 +247,22 @@ test("a stack without Maintainerr never touches its API", async () => {
 
   assert.equal(cleanupLinks(report).length, 0);
   assert.equal(calls.length, 0);
+});
+
+test("Tautulli is given to Maintainerr by name on the shared network, with its own key", async () => {
+  const { service, calls } = createHarness({ selected: ["tautulli", "maintainerr"] });
+  const job = await settle(service.startWiring());
+  const save = calls.find((entry) => entry.call === "save" && entry.kind === "tautulli");
+
+  assert.equal(job.status, JOB_STATUS.SUCCEEDED);
+  assert.deepEqual(save.body, { url: "http://tautulli:8181", api_key: TAUTULLI_KEY });
+});
+
+test("a Tautulli with no readable key is reported once, not failed on every run", async () => {
+  const { service, calls } = createHarness({ selected: ["tautulli", "maintainerr"], unreadableKeys: ["tautulli"] });
+  const links = cleanupLinks(await service.describeWiring());
+
+  assert.equal(links[0].state, "blocked");
+  assert.match(links[0].reason, /Turn on its API/);
+  assert.equal(calls.some((entry) => entry.call === "test"), false);
 });

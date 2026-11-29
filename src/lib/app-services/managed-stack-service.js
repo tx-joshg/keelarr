@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { access } from "node:fs/promises";
 
-import { readComposeImage, setComposeImage } from "../generator.js";
+import { readComposeImage, reconcileStackNetwork, setComposeImage } from "../generator.js";
 import {
   backupService,
   composeDown,
@@ -94,6 +94,7 @@ export class ManagedStackService {
     setComposeImageImpl = setComposeImage,
     upgradeAllServicesImpl = upgradeAllServices,
     upgradeServiceImpl = upgradeService,
+    reconcileStackNetworkImpl = reconcileStackNetwork,
     verifyServiceHealthImpl = verifyServiceHealth,
     verifyOptions = {},
     writeStacksImpl = writeStacks,
@@ -138,6 +139,7 @@ export class ManagedStackService {
     this.clearIntervalImpl = clearIntervalImpl;
     this.upgradeAllServices = upgradeAllServicesImpl;
     this.upgradeService = upgradeServiceImpl;
+    this.reconcileStackNetwork = reconcileStackNetworkImpl;
     this.writeStacks = writeStacksImpl;
     this.writeUpdateState = writeUpdateStateImpl;
   }
@@ -194,15 +196,11 @@ export class ManagedStackService {
   }
 
   /**
-   * Catalog stacks declare the shared network as external, so it must exist
-   * before the first deploy. Imported stacks keep whatever network the live
-   * container was on and are left alone.
+   * Every stack can declare the shared network as external — catalog stacks
+   * always, imported ones once they are moved off an isolated network — so it
+   * must exist before any deploy.
    */
   async prepareNetwork(settings, service, logger) {
-    if (isImportedMode(service.managedMode)) {
-      return;
-    }
-
     const result = await this.ensureSharedNetwork(settings, SHARED_NETWORK, { logger });
 
     if (!result.ok) {
@@ -1236,6 +1234,32 @@ export class ManagedStackService {
    * through this, so they cannot drift apart again — the previous Upgrade All
    * had its own loop that never gained pin clearing or status refresh.
    */
+  /**
+   * Moves an adopted app off an isolated network the next time it is
+   * recreated anyway, so a stack adopted before Keelarr did this at adoption
+   * catches up without a separate disruptive step. Logged to activity by the
+   * move itself. Never allowed to block the upgrade it rides along with.
+   */
+  async joinSharedNetwork(settings, service, logger) {
+    if (!isImportedMode(service.managedMode)) {
+      return null;
+    }
+
+    try {
+      await this.prepareNetwork(settings, service, logger);
+      const moved = await this.reconcileStackNetwork(service, { appendActivityImpl: this.appendActivity });
+
+      if (moved?.composeChanged) {
+        logger.info("service.network_moved", { serviceId: service.id, network: moved.network });
+      }
+
+      return moved;
+    } catch (error) {
+      logger.warn("service.network_move_failed", { serviceId: service.id, error: error.message });
+      return null;
+    }
+  }
+
   async upgradeOne(settings, service, logger, { verify = true, onPhase = null } = {}) {
     const serviceLogger = logger.child({
       serviceId: service.id,
@@ -1256,6 +1280,7 @@ export class ManagedStackService {
     // goes back to is the image that was actually running, and after the pull
     // the container is on something else.
     const previousImageId = await this.readContainerImageId(settings, service.containerName, { logger: serviceLogger });
+    await this.joinSharedNetwork(settings, service, serviceLogger);
     phase(`Downloading the new ${service.name} image`);
     const result = await this.upgradeService(settings, service, { logger: serviceLogger });
 

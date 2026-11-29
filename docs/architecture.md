@@ -129,11 +129,21 @@ compose files can be silent on the subject, because `nandyalu/trailarr` states
 
 So `reconcileStackIdentity` in `generator.js` writes `PUID`/`PGID` into an
 adopted stack's `compose.yml` and `.env` at deploy. It is deliberately narrow:
-those two keys and nothing else. Image, ports, mounts, networks, command and
+those two keys and nothing else. Image, ports, mounts, command and
 entrypoint stay exactly as adopted — see [It adopts what you already
 have](../README.md#it-adopts-what-you-already-have). It also skips services whose
 catalog definition has no `PUID` at all, so FlareSolverr is not given an identity
 it runs as its own user and cannot honour.
+
+Networks get one exception of their own. An app adopted from Docker's default
+bridge or from a private `<project>_default` network is unreachable by the rest
+of the stack, because the host does not route a container's request back to a
+port published on the host. `reconcileStackNetwork` moves such a stack onto the
+shared `keelarr` network (keeping its project network beside it), at adoption
+for new imports and on the next deploy or upgrade for stacks adopted earlier.
+Published ports are unchanged, and every move is written to the activity log in
+plain words. Host networking, macvlan and networks the operator named are never
+touched.
 
 The default is **911**, not 1000, because nine of the twelve catalog services are
 linuxserver images whose baseimage creates its `abc` user at 911. A default of
