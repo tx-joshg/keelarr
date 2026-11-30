@@ -17,8 +17,15 @@ Each event is **downloaded** (filled), **upcoming** (pale), or **released but no
 downloaded** (red outline). An episode counts as missing an hour after it has
 finished airing, so one that is still importing is not flagged.
 
-Three or more episodes of one show on one day are folded into one line, so a
-season released at once does not fill a whole day. This can be turned off.
+Big drops are folded into one line, so they do not fill a whole day:
+
+- three or more episodes of one show on the same day (a season released at once);
+- five or more titles leaving one Maintainerr collection on the same day. The
+  card lists every title, has a box to find one, and has a **Keep** button on
+  each.
+
+A movie whose digital and physical releases fall on the same day is one entry.
+Folding can be turned off in the calendar settings.
 
 ## Views
 

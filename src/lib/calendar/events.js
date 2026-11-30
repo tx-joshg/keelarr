@@ -178,30 +178,42 @@ export function normalizeRadarrCalendar(movies, { now, tz, range = null, release
   const today = dayKeyIn(tz, now);
 
   for (const movie of Array.isArray(movies) ? movies : []) {
+    // A digital and a physical release on the same day are one entry.
+    const byDay = new Map();
+
     for (const [type, release] of Object.entries(RADARR_RELEASES)) {
       if (!releases?.[type]) continue;
 
       const day = dateOnly(movie?.[release.field]);
 
       if (!within(day, range)) continue;
+      if (!byDay.has(day)) byDay.set(day, []);
+      byDay.get(day).push(type);
+    }
 
+    for (const [day, types] of byDay) {
       let status = "upcoming";
       if (movie.hasFile) status = "downloaded";
-      else if (type !== "cinema" && day <= today && movie.monitored !== false) status = "missing";
+      else if (types.some((type) => type !== "cinema") && day <= today && movie.monitored !== false) status = "missing";
+
+      const labels = types.map((type) => RADARR_RELEASES[type].label.replace(/ release$/, ""));
+      const label = types.length === 1
+        ? RADARR_RELEASES[types[0]].label
+        : `${labels.slice(0, -1).join(", ")} and ${labels[labels.length - 1].toLowerCase()} release`;
 
       events.push({
-        id: `radarr:movie:${movie.id}:${type}`,
+        id: `radarr:movie:${movie.id}:${types.join("+")}`,
         source: "radarr",
         kind: "movie",
         title: String(movie.title || "Unknown movie"),
-        subtitle: `${release.label}${movie.year ? ` · ${movie.year}` : ""}`,
+        subtitle: `${label}${movie.year ? ` · ${movie.year}` : ""}`,
         start: `${day}T00:00:00.000Z`,
         day,
         allDay: true,
         runtime: Number(movie.runtime) || null,
         status,
         monitored: movie.monitored !== false,
-        tags: [type],
+        tags: types,
         note: null,
         network: movie.studio || null,
         overview: String(movie.overview || "").slice(0, 600),
@@ -283,6 +295,7 @@ export function normalizeMaintainerrCalendar({ collections = [], mediaByCollecti
   const byTvdb = new Map(seriesList.filter((show) => show?.tvdbId).map((show) => [Number(show.tvdbId), show]));
   const byTmdbShow = new Map(seriesList.filter((show) => show?.tmdbId).map((show) => [Number(show.tmdbId), show]));
   const events = new Map();
+  const byKey = new Map();
 
   for (const collection of Array.isArray(collections) ? collections : []) {
     if (!collection || collection.isActive === false) continue;
@@ -309,7 +322,8 @@ export function normalizeMaintainerrCalendar({ collections = [], mediaByCollecti
       if (!source) continue;
 
       const id = `maintainerr:${collection.id}:${media.mediaServerId ?? media.id}`;
-      const existing = [...events.values()].find((event) => event.ids.key === `${isMovie ? "movie" : "show"}:${source.id}`);
+      const key = `${isMovie ? "movie" : "show"}:${source.id}`;
+      const existing = byKey.get(key);
 
       if (existing && existing.start <= new Date(leavesAt).toISOString()) continue;
       if (existing) events.delete(existing.id);
@@ -342,10 +356,64 @@ export function normalizeMaintainerrCalendar({ collections = [], mediaByCollecti
         link: { service: "maintainerr", path: `/collections` },
         actions: media.mediaServerId != null ? ["keep"] : []
       });
+      byKey.set(key, events.get(id));
     }
   }
 
   return [...events.values()];
+}
+
+/**
+ * Many titles from one collection leaving on the same day are one entry,
+ * which lists them and keeps each one on its own. A big collection can put
+ * hundreds of titles on one day, and a chip each would bury the grid.
+ */
+export function foldLeaving(events, { min = 5 } = {}) {
+  const groups = new Map();
+  const result = [];
+
+  for (const event of events) {
+    if (event.kind !== "leaving" || event.ids?.collectionId == null) {
+      result.push(event);
+      continue;
+    }
+
+    const key = `${event.ids.collectionId}|${event.day}`;
+    const group = groups.get(key);
+
+    if (group) group.push(event);
+    else {
+      const fresh = [event];
+      groups.set(key, fresh);
+      result.push(fresh);
+    }
+  }
+
+  return result.flatMap((entry) => {
+    if (!Array.isArray(entry)) return [entry];
+    if (entry.length < min) return entry;
+
+    const sorted = [...entry].sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }));
+    const first = sorted[0];
+    const collection = first.subtitle.replace(/^Leaving · /, "");
+
+    return [{
+      ...first,
+      id: `maintainerr:batch:${first.ids.collectionId}:${first.day}`,
+      title: collection,
+      subtitle: `${sorted.length} titles leaving`,
+      start: sorted.map((item) => item.start).sort()[0],
+      note: null,
+      overview: "",
+      poster: null,
+      backdrop: null,
+      ids: { collectionId: first.ids.collectionId },
+      items: sorted.map((item) => ({ title: item.title, mediaServerId: item.ids.mediaServerId, kind: item.tags[0] || null })),
+      actions: [],
+      folded: sorted.length,
+      foldedLabel: `${sorted.length} titles`
+    }];
+  });
 }
 
 /* ----------------------------------------------------------------- Keelarr */

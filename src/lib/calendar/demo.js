@@ -31,6 +31,8 @@ const SHOWS = [
   { id: 4, title: "Night Shift Diner", titleSlug: "night-shift-diner", network: "Ember", runtime: 30, tvdbId: 900004, tmdbId: 800004, hour: 3, weekday: 3, season: 4, first: 8, overview: "Regulars, cooks and one very tired manager, midnight to six." }
 ];
 
+const OLD_MOVIES = ["Paper Moonrise", "The Last Ferry", "Copperhead Road", "Winter Orchard", "Small Hours", "Blue Quarry", "Hollow Pines", "The Ninth Lantern", "Salt and Iron", "A Quiet Harbor", "Ridgeline", "Glasswater"];
+
 export function demoCalendarPayloads(now) {
   const episodes = [];
   let id = 1000;
@@ -99,12 +101,14 @@ export function demoCalendarPayloads(now) {
   ];
   const library = [
     ...movies,
-    { id: 16, title: "Grey Meridian", titleSlug: "grey-meridian-2019", year: 2019, tmdbId: 700016, images: [], overview: "A navigator's last crossing." }
+    { id: 16, title: "Grey Meridian", titleSlug: "grey-meridian-2019", year: 2019, tmdbId: 700016, images: [], overview: "A navigator's last crossing." },
+    ...OLD_MOVIES.map((title, index) => ({ id: 60 + index, title, titleSlug: title.toLowerCase().replace(/[^a-z0-9]+/g, "-"), year: 2008 + index, tmdbId: 700060 + index, images: [] }))
   ];
 
   const collections = [
     { id: 41, title: "Unwatched movies, 1 year", type: "movie", isActive: true, arrAction: 0, deleteAfterDays: 30 },
-    { id: 42, title: "Ended shows nobody finished", type: "show", isActive: true, arrAction: 0, deleteAfterDays: 21 }
+    { id: 42, title: "Ended shows nobody finished", type: "show", isActive: true, arrAction: 0, deleteAfterDays: 21 },
+    { id: 43, title: "Leaving Soon - Movies", type: "movie", isActive: true, arrAction: 0, deleteAfterDays: 30 }
   ];
   const media = new Map([
     [41, [
@@ -114,7 +118,9 @@ export function demoCalendarPayloads(now) {
     [42, [
       { id: 3, collectionId: 42, mediaServerId: "60106", tvdbId: 900006, addDate: iso(now - 20 * DAY_MS) },
       { id: 4, collectionId: 42, mediaServerId: "60107", tvdbId: 900007, addDate: iso(now - 7 * DAY_MS) }
-    ]]
+    ]],
+    // A rule that caught a whole shelf at once: one day, many titles.
+    [43, OLD_MOVIES.map((_title, index) => ({ id: 10 + index, collectionId: 43, mediaServerId: String(50160 + index), tmdbId: 700060 + index, addDate: iso(now - 18 * DAY_MS) }))]
   ]);
 
   const requests = {

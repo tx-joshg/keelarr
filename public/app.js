@@ -6079,6 +6079,7 @@ function calendarUi() {
       selectedId: null,
       dayOpen: null,
       confirmKeep: false,
+      confirmKeepItem: null,
       settingsOpen: false,
       form: null,
       acting: false
@@ -6210,7 +6211,7 @@ function calChip(event, tz) {
   const status = event.status || "upcoming";
   const time = calEventTime(event, tz);
   const mark = status === "downloaded" ? '<i class="fa-solid fa-check cal-chip-mark"></i>' : status === "missing" ? '<i class="fa-solid fa-circle-exclamation cal-chip-mark"></i>' : "";
-  const label = event.folded ? `${event.title} (${event.folded} episodes)` : event.kind === "episode" ? `${event.title} ${event.subtitle.split(" · ")[0].replace(" ", "")}` : event.kind === "album" ? `${event.title}: ${event.subtitle.split(" · ")[0]}` : event.title;
+  const label = event.folded ? `${event.title} (${event.foldedLabel || `${event.folded} episodes`})` : event.kind === "episode" ? `${event.title} ${event.subtitle.split(" · ")[0].replace(" ", "")}` : event.kind === "album" ? `${event.title}: ${event.subtitle.split(" · ")[0]}` : event.title;
 
   return `<button type="button" class="cal-chip cal-src-${escapeHtml(event.source)} cal-st-${escapeHtml(status)}" data-cal-open="${escapeHtml(event.id)}" title="${escapeHtml(`${event.title} · ${event.subtitle}`)}">
     ${time ? `<span class="cal-chip-time">${escapeHtml(time)}</span>` : ""}<span class="cal-chip-text">${escapeHtml(label)}</span>${event.requestedBy?.length ? '<i class="fa-solid fa-user cal-chip-req" title="Requested"></i>' : ""}${mark}
@@ -6384,7 +6385,7 @@ function renderCalendarModal() {
     <div class="modal-backdrop" data-modal-backdrop="calendar">
       <div class="path-picker-modal cal-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(event.title)}">
         <div class="cal-card-top">
-          ${event.source === "keelarr" ? "" : calPoster(event, "cal-poster-lg")}
+          ${event.source === "keelarr" || event.items ? "" : calPoster(event, "cal-poster-lg")}
           <div class="cal-card-head">
             <div class="cal-card-src cal-src-${escapeHtml(event.source)}">${escapeHtml({ sonarr: "Sonarr", radarr: "Radarr", lidarr: "Lidarr", maintainerr: "Maintainerr", keelarr: "Keelarr" }[event.source])}</div>
             <div class="path-picker-title">${escapeHtml(event.title)}</div>
@@ -6395,6 +6396,7 @@ function renderCalendarModal() {
         </div>
         <dl class="cal-rows">${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>
         ${event.episodes?.length ? `<ul class="cal-eplist">${event.episodes.map((item) => `<li><span>${escapeHtml(item.subtitle)}</span><span class="cal-st-text-${escapeHtml(item.status)}">${escapeHtml((CAL_STATUS[item.status] || CAL_STATUS.upcoming).label)}</span></li>`).join("")}</ul>` : ""}
+        ${event.items?.length ? calLeavingList(event, cal) : ""}
         ${event.overview ? `<p class="cal-overview">${escapeHtml(event.overview)}</p>` : ""}
         ${canKeep && cal.confirmKeep ? `<div class="help-text help-text-warning">Keep ${escapeHtml(event.title)}? Maintainerr will exclude it from "${escapeHtml(event.subtitle.replace(/^Leaving · /, ""))}", so these rules will not remove it. You can undo that in Maintainerr.</div>` : ""}
         <div class="path-picker-actions cal-actions">
@@ -6404,6 +6406,18 @@ function renderCalendarModal() {
         </div>
       </div>
     </div>`;
+}
+
+function calLeavingList(event, cal) {
+  const collection = event.title;
+  const confirming = event.items.find((item) => item.mediaServerId && item.mediaServerId === cal.confirmKeepItem);
+  return `
+    ${event.items.length > 8 ? `<input type="search" class="text-input cal-items-filter" data-cal-item-filter="true" placeholder="Find a title in this list" aria-label="Find a title" value="${escapeHtml(cal.itemFilter || "")}">` : ""}
+    ${confirming ? `<div class="help-text help-text-warning">Keep ${escapeHtml(confirming.title)}? Maintainerr will exclude it from "${escapeHtml(collection)}", so these rules will not remove it. You can undo that in Maintainerr.</div>` : ""}
+    <ul class="cal-eplist cal-items">${event.items.map((item) => `<li data-cal-item-title="${escapeHtml(item.title.toLowerCase())}" ${cal.itemFilter && !item.title.toLowerCase().includes(cal.itemFilter) ? "hidden" : ""}>
+      <span>${escapeHtml(item.title)}</span>
+      ${item.mediaServerId ? `<button type="button" class="${cal.confirmKeepItem === item.mediaServerId ? "button-success" : "button-default"} cal-item-keep" data-cal-keep-item="${escapeHtml(item.mediaServerId)}" ${cal.acting ? "disabled" : ""}>${cal.confirmKeepItem === item.mediaServerId ? "Yes, keep it" : "Keep"}</button>` : ""}
+    </li>`).join("")}</ul>`;
 }
 
 function calToggle(label, attr, checked, help = "") {
@@ -6432,7 +6446,7 @@ function renderCalendarSettings(cal) {
           <label class="cal-set-row"><span><strong>Week starts on</strong></span>
             <select class="text-input cal-select" data-cal-set="weekStart"><option value="0" ${form.weekStart === 0 ? "selected" : ""}>Sunday</option><option value="1" ${form.weekStart === 1 ? "selected" : ""}>Monday</option></select></label>
           ${calToggle("Show unmonitored titles", 'data-cal-set="showUnmonitored"', form.showUnmonitored)}
-          ${calToggle("Fold a season drop into one line", 'data-cal-set="foldSeasonDrops"', form.foldSeasonDrops, "Three or more episodes of a show on one day")}
+          ${calToggle("Fold big drops into one line", 'data-cal-set="foldSeasonDrops"', form.foldSeasonDrops, "Three or more episodes of a show, or five or more titles leaving one Maintainerr collection, on the same day")}
           <div class="result-panel-title" style="margin-top:12px;">Subscribe</div>
           ${calToggle("Calendar feed (.ics)", 'data-cal-set="feedEnabled"', form.feedEnabled, "A secret link for Google, Apple or Outlook calendars. Titles and dates only.")}
           ${feedUrl ? `
@@ -6526,20 +6540,28 @@ function calRemember(view) {
   }
 }
 
-async function runCalendarAction(kind) {
+async function runCalendarAction(kind, itemId = null) {
   const cal = calendarUi();
   const event = calFindEvent(cal, cal.selectedId);
   if (!event) return;
+  const item = itemId ? event.items?.find((entry) => entry.mediaServerId === itemId) : null;
+  if (itemId && !item) return;
 
-  if (kind === "keep" && !cal.confirmKeep) {
+  if (item && cal.confirmKeepItem !== itemId) {
+    cal.confirmKeepItem = itemId;
+    render();
+    return;
+  }
+
+  if (kind === "keep" && !item && !cal.confirmKeep) {
     cal.confirmKeep = true;
     render();
     return;
   }
 
-  const label = event.kind === "episode" ? `${event.title} ${event.subtitle.split(" · ")[0]}` : event.title;
+  const label = item ? item.title : event.kind === "episode" ? `${event.title} ${event.subtitle.split(" · ")[0]}` : event.title;
   const body = kind === "keep"
-    ? { action: "keep", collectionId: event.ids.collectionId, mediaServerId: event.ids.mediaServerId, label }
+    ? { action: "keep", collectionId: event.ids.collectionId, mediaServerId: item ? item.mediaServerId : event.ids.mediaServerId, label }
     : { action: "search", source: event.source, episodeIds: event.episodeIds, movieIds: event.movieIds, albumIds: event.albumIds, label };
 
   cal.acting = true;
@@ -6547,8 +6569,9 @@ async function runCalendarAction(kind) {
 
   try {
     const result = await request("/api/calendar/actions", { method: "POST", body: JSON.stringify(body) });
-    cal.selectedId = null;
+    if (!item) cal.selectedId = null;
     cal.confirmKeep = false;
+    cal.confirmKeepItem = null;
     showToast(result.message, "success");
     if (kind === "keep") await loadCalendar({ refresh: true });
   } finally {
@@ -6569,6 +6592,7 @@ appNode.addEventListener("click", (event) => {
       cal.dayOpen = null;
     }
     cal.confirmKeep = false;
+    cal.confirmKeepItem = null;
     render();
     return;
   }
@@ -6576,7 +6600,9 @@ appNode.addEventListener("click", (event) => {
   const open = target.closest("[data-cal-open]");
   if (open) {
     cal.selectedId = open.dataset.calOpen;
+    cal.itemFilter = "";
     cal.confirmKeep = false;
+    cal.confirmKeepItem = null;
     render();
     return;
   }
@@ -6694,9 +6720,25 @@ appNode.addEventListener("click", (event) => {
     return;
   }
 
+  const keepItem = target.closest("[data-cal-keep-item]");
+  if (keepItem) {
+    runCalendarAction("keep", keepItem.dataset.calKeepItem).catch(showError);
+    return;
+  }
+
   const action = target.closest("[data-cal-action]");
   if (action) {
     runCalendarAction(action.dataset.calAction).catch(showError);
+  }
+});
+
+// Filters a long list of leaving titles in place, so typing keeps its focus.
+appNode.addEventListener("input", (event) => {
+  if (ui.view !== "calendar" || !event.target.dataset?.calItemFilter) return;
+  const cal = calendarUi();
+  cal.itemFilter = event.target.value.trim().toLowerCase();
+  for (const row of appNode.querySelectorAll("[data-cal-item-title]")) {
+    row.hidden = Boolean(cal.itemFilter) && !row.dataset.calItemTitle.includes(cal.itemFilter);
   }
 });
 
@@ -6716,6 +6758,7 @@ document.addEventListener("keydown", (event) => {
     ui.calendar.selectedId = null;
     ui.calendar.dayOpen = null;
     ui.calendar.confirmKeep = false;
+    ui.calendar.confirmKeepItem = null;
     render();
   }
 });

@@ -9,6 +9,7 @@ import { CalendarService } from "../src/lib/app-services/calendar-service.js";
 import { normalizeCalendarConfig } from "../src/lib/calendar/config.js";
 import {
   episodeStatus,
+  foldLeaving,
   foldSeasonDrops,
   indexRequesters,
   keelarrScheduleEvents,
@@ -120,6 +121,17 @@ test("a movie gives one event per release type that is turned on", () => {
   assert.equal(withCinema[0].status, "upcoming");
 });
 
+test("a digital and a physical release on the same day are one event", () => {
+  const movie = { id: 7, title: "The Odyssey", year: 2026, digitalRelease: "2026-11-17T00:00:00Z", physicalRelease: "2026-11-17T00:00:00Z", hasFile: true, monitored: true };
+  const events = normalizeRadarrCalendar([movie], { now: NOW, tz: TZ });
+
+  assert.equal(events.length, 1);
+  assert.equal(events[0].id, "radarr:movie:7:digital+physical");
+  assert.deepEqual(events[0].tags, ["digital", "physical"]);
+  assert.equal(events[0].subtitle, "Digital and physical release · 2026");
+  assert.equal(events[0].status, "downloaded");
+});
+
 test("a released movie without a file is missing, one with a file is downloaded", () => {
   const released = { id: 6, title: "Bright Hollow", digitalRelease: "2026-11-28T00:00:00Z", hasFile: false, monitored: true };
   assert.equal(normalizeRadarrCalendar([released], { now: NOW, tz: TZ })[0].status, "missing");
@@ -163,6 +175,41 @@ test("Maintainerr removals land on their day, named from the library, with what 
   assert.equal(events[0].day, "2026-12-03");
   assert.deepEqual([events[0].ids.collectionId, events[0].ids.mediaServerId], [1, "500"]);
   assert.deepEqual(events[0].actions, ["keep"]);
+});
+
+test("a collection dropping many titles on one day folds into one entry that keeps each title", () => {
+  const titles = ["Zodiac", "1917", "Alien", "Brick", "Heat", "Ran"];
+  const events = normalizeMaintainerrCalendar({
+    collections: [
+      { id: 1, title: "Leaving Soon - Movies", type: "movie", arrAction: 0, deleteAfterDays: 10 },
+      { id: 2, title: "Few", type: "movie", arrAction: 0, deleteAfterDays: 12 }
+    ],
+    mediaByCollection: new Map([
+      [1, titles.map((title, index) => ({ mediaServerId: String(100 + index), tmdbId: 10 + index, addDate: new Date(NOW - 5 * DAY).toISOString() }))],
+      [2, [{ mediaServerId: "900", tmdbId: 90, addDate: new Date(NOW - 5 * DAY).toISOString() }]]
+    ]),
+    movies: [...titles.map((title, index) => ({ id: index + 1, title, tmdbId: 10 + index })), { id: 50, title: "Lone", tmdbId: 90 }],
+    now: NOW,
+    tz: TZ
+  });
+  const folded = foldLeaving(events);
+
+  assert.equal(folded.length, 2);
+  const batch = folded.find((event) => event.folded);
+  assert.equal(batch.id, `maintainerr:batch:1:${batch.day}`);
+  assert.equal(batch.title, "Leaving Soon - Movies");
+  assert.equal(batch.subtitle, "6 titles leaving");
+  assert.equal(batch.foldedLabel, "6 titles");
+  assert.deepEqual(batch.actions, []);
+  assert.deepEqual(batch.ids, { collectionId: 1 });
+  assert.deepEqual(batch.items.map((item) => item.title), ["1917", "Alien", "Brick", "Heat", "Ran", "Zodiac"]);
+  assert.equal(batch.items[0].mediaServerId, "101");
+  // A smaller group stays as it was.
+  assert.equal(folded.find((event) => !event.folded).title, "Lone");
+
+  const ics = renderIcs(folded, { tz: TZ, name: "Keelarr", now: NOW, host: "keelarr.test" });
+  assert.match(ics, /SUMMARY:Leaving Soon - Movies: 6 titles leaving/);
+  assert.match(ics, /1917\\, Alien/);
 });
 
 test("an overdue removal shows today, not in the past", () => {
