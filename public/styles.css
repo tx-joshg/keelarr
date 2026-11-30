@@ -2536,9 +2536,20 @@ a.header-icon {
   background: color-mix(in srgb, var(--c) 30%, transparent);
 }
 
+/* Downloaded is green whatever the app, so it never reads as upcoming. The
+   left edge keeps the app's colour. */
 .cal-chip.cal-st-downloaded {
-  background: color-mix(in srgb, var(--c) 34%, transparent);
+  background: rgba(39, 194, 76, 0.3);
   color: #fff;
+}
+
+.cal-chip.cal-st-downloaded:hover,
+.cal-chip.cal-st-downloaded:focus-visible {
+  background: rgba(39, 194, 76, 0.42);
+}
+
+.cal-st-downloaded .cal-chip-mark {
+  color: #5fe07f;
 }
 
 .cal-chip.cal-st-missing {
@@ -2785,7 +2796,7 @@ a.header-icon {
   background: rgba(53, 197, 244, 0.14);
 }
 
-.cal-key.cal-st-downloaded { background: rgba(53, 197, 244, 0.34); }
+.cal-key.cal-st-downloaded { background: rgba(39, 194, 76, 0.3); }
 .cal-key.cal-st-missing { border-left-color: var(--danger-color); background: rgba(240, 80, 80, 0.14); box-shadow: inset 0 0 0 1px rgba(240, 80, 80, 0.45); }
 
 .cal-modal {
@@ -3006,4 +3017,10 @@ a.header-icon {
 .cal-items-filter {
   width: 100%;
   margin: 4px 0 8px;
+}
+
+.cal-item-note {
+  color: #9a9a9a;
+  font-size: 11px;
+  margin-left: 6px;
 }

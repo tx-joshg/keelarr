@@ -6415,7 +6415,7 @@ function calLeavingList(event, cal) {
     ${event.items.length > 8 ? `<input type="search" class="text-input cal-items-filter" data-cal-item-filter="true" placeholder="Find a title in this list" aria-label="Find a title" value="${escapeHtml(cal.itemFilter || "")}">` : ""}
     ${confirming ? `<div class="help-text help-text-warning">Keep ${escapeHtml(confirming.title)}? Maintainerr will exclude it from "${escapeHtml(collection)}", so these rules will not remove it. You can undo that in Maintainerr.</div>` : ""}
     <ul class="cal-eplist cal-items">${event.items.map((item) => `<li data-cal-item-title="${escapeHtml(item.title.toLowerCase())}" ${cal.itemFilter && !item.title.toLowerCase().includes(cal.itemFilter) ? "hidden" : ""}>
-      <span>${escapeHtml(item.title)}</span>
+      <span>${escapeHtml(item.title)}${item.note ? ` <small class="cal-item-note">${escapeHtml(item.note.toLowerCase())}</small>` : ""}${item.requestedBy?.length ? ` <small class="cal-item-note"><i class="fa-solid fa-user"></i> ${escapeHtml(item.requestedBy.join(", "))}</small>` : ""}</span>
       ${item.mediaServerId ? `<button type="button" class="${cal.confirmKeepItem === item.mediaServerId ? "button-success" : "button-default"} cal-item-keep" data-cal-keep-item="${escapeHtml(item.mediaServerId)}" ${cal.acting ? "disabled" : ""}>${cal.confirmKeepItem === item.mediaServerId ? "Yes, keep it" : "Keep"}</button>` : ""}
     </li>`).join("")}</ul>`;
 }

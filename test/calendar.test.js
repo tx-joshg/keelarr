@@ -5,14 +5,17 @@ import { fileURLToPath } from "node:url";
 
 import { createHttpApp } from "../src/create-http-app.js";
 import { DemoKeelarrAppService } from "../src/lib/demo-service.js";
-import { CalendarService } from "../src/lib/app-services/calendar-service.js";
+import { CalendarService, upcomingNewsletterSends } from "../src/lib/app-services/calendar-service.js";
+import { NewsletterService } from "../src/lib/app-services/newsletter-service.js";
 import { normalizeCalendarConfig } from "../src/lib/calendar/config.js";
 import {
+  dayKeyIn,
   episodeStatus,
   foldLeaving,
   foldSeasonDrops,
   indexRequesters,
   keelarrScheduleEvents,
+  leavingItemEvent,
   normalizeLidarrCalendar,
   normalizeMaintainerrCalendar,
   normalizeRadarrCalendar,
@@ -496,4 +499,49 @@ test("with a password set, the calendar API is behind it but the feed is not", a
   } finally {
     await new Promise((resolve) => server.close(resolve));
   }
+});
+
+/* ------------------------------------------------------- review follow-ups */
+
+test("monthly newsletter sends land on the first chosen weekday, not every 28 days", () => {
+  const newsletter = { enabled: true, cadence: "monthly", day: 0, time: "09:00", recipientMode: "all" };
+  const sends = upcomingNewsletterSends({ now: NOW, newsletter, tz: TZ, state: {}, end: "2027-02-28" });
+  assert.deepEqual(sends.map((at) => dayKeyIn(TZ, Date.parse(at))), ["2026-12-06", "2027-01-03", "2027-02-07"]);
+
+  const events = keelarrScheduleEvents({ settings: { tz: TZ }, newsletter, range: { start: "2026-11-30", end: "2027-01-31" }, now: NOW, newsletterAts: sends });
+  assert.deepEqual(events.map((event) => event.day), ["2026-12-06", "2027-01-03"]);
+
+  // A weekly newsletter over the longest feed horizon is not cut short.
+  const weekly = upcomingNewsletterSends({ now: NOW, newsletter: { ...newsletter, cadence: "weekly" }, tz: TZ, state: {}, end: "2027-11-30" });
+  assert.equal(weekly.length, 52);
+});
+
+test("a folded Maintainerr day keeps who asked for each title and which ones are partial", () => {
+  const shows = ["Alpha", "Bravo", "Charlie", "Delta", "Echo"];
+  const events = normalizeMaintainerrCalendar({
+    collections: [{ id: 3, title: "Stale Seasons - TV", type: "season", arrAction: 0, deleteAfterDays: 10 }],
+    mediaByCollection: new Map([[3, shows.map((_title, index) => ({ mediaServerId: String(300 + index), tvdbId: 70 + index, addDate: new Date(NOW - 5 * DAY).toISOString() }))]]),
+    series: shows.map((title, index) => ({ id: index + 1, title, tvdbId: 70 + index })),
+    now: NOW,
+    tz: TZ
+  });
+  const [batch] = foldLeaving(events);
+  assert.equal(batch.folded, 5);
+  assert.equal(batch.note, "Some episodes of each");
+  assert.equal(batch.items[0].note, "Some episodes");
+
+  const index = indexRequesters({ results: [{ type: "tv", media: { tvdbId: 72 }, requestedBy: { displayName: "Riley" } }] });
+  assert.deepEqual(requestersFor(batch, index), ["Riley"]);
+  const charlie = batch.items.find((item) => item.title === "Charlie");
+  assert.deepEqual(requestersFor(leavingItemEvent(charlie), index), ["Riley"]);
+});
+
+test("Coming up counts days in the controller's time zone", async () => {
+  // 6 PM in Chicago on Nov 30; an episode at 8 PM local is already Dec 1 in UTC.
+  const airing = episode({ id: 77, airDateUtc: "2026-12-01T02:00:00Z", hasFile: false });
+  const context = { calendar: { sonarr: async () => ({ ok: true, data: [airing] }), radarr: async () => ({ ok: true, data: [] }) } };
+  const warnings = [];
+  const events = await NewsletterService.prototype.gatherUpcoming.call(context, { sonarr: { baseUrl: "x", key: "k" }, radarr: { baseUrl: "y", key: "k" } }, { now: NOW, tz: TZ, warnings });
+  assert.deepEqual(events.map((event) => event.day), ["2026-11-30"]);
+  assert.deepEqual(warnings, []);
 });

@@ -363,6 +363,11 @@ export function normalizeMaintainerrCalendar({ collections = [], mediaByCollecti
   return [...events.values()];
 }
 
+/** One title of a folded Maintainerr day, shaped as its own event for lookups. */
+export function leavingItemEvent(item) {
+  return { kind: "leaving", tags: [item.kind || "movie"], ids: { tmdbId: item.tmdbId || null, tvdbId: item.tvdbId || null } };
+}
+
 /**
  * Many titles from one collection leaving on the same day are one entry,
  * which lists them and keeps each one on its own. A big collection can put
@@ -396,6 +401,7 @@ export function foldLeaving(events, { min = 5 } = {}) {
     const sorted = [...entry].sort((a, b) => a.title.localeCompare(b.title, undefined, { sensitivity: "base", numeric: true }));
     const first = sorted[0];
     const collection = first.subtitle.replace(/^Leaving · /, "");
+    const partial = sorted.filter((item) => item.note);
 
     return [{
       ...first,
@@ -403,12 +409,21 @@ export function foldLeaving(events, { min = 5 } = {}) {
       title: collection,
       subtitle: `${sorted.length} titles leaving`,
       start: sorted.map((item) => item.start).sort()[0],
-      note: null,
+      // Episode-level rules take only some episodes; say so, since Keep reads
+      // differently for a whole show and for part of one.
+      note: partial.length === sorted.length ? "Some episodes of each" : partial.length ? `Some episodes, for ${partial.length} of these` : null,
       overview: "",
       poster: null,
       backdrop: null,
       ids: { collectionId: first.ids.collectionId },
-      items: sorted.map((item) => ({ title: item.title, mediaServerId: item.ids.mediaServerId, kind: item.tags[0] || null })),
+      items: sorted.map((item) => ({
+        title: item.title,
+        mediaServerId: item.ids.mediaServerId,
+        kind: item.tags[0] || null,
+        tmdbId: item.ids.tmdbId || null,
+        tvdbId: item.ids.tvdbId || null,
+        note: item.note || null
+      })),
       actions: [],
       folded: sorted.length,
       foldedLabel: `${sorted.length} titles`
@@ -436,7 +451,7 @@ function daysBetween(start, end) {
  * auto-update on, and each newsletter send. Both are shown as times in the
  * controller's zone, written as the zone's wall clock.
  */
-export function keelarrScheduleEvents({ settings = {}, newsletter = null, range, now, nextNewsletterAt = null, cadenceDays = 7 } = {}) {
+export function keelarrScheduleEvents({ settings = {}, newsletter = null, range, now, nextNewsletterAt = null, newsletterAts = null, cadenceDays = 7 } = {}) {
   const events = [];
   const tz = settings.tz || "UTC";
   const autoApps = Object.values(settings.services || {})
@@ -470,11 +485,13 @@ export function keelarrScheduleEvents({ settings = {}, newsletter = null, range,
     }
   }
 
-  if (newsletter?.enabled && nextNewsletterAt && range?.end) {
-    let at = Date.parse(nextNewsletterAt);
+  if (newsletter?.enabled && (newsletterAts?.length || nextNewsletterAt) && range?.end) {
+    // The scheduler's own sends when given; otherwise step by the cadence.
+    const listed = Array.isArray(newsletterAts) ? newsletterAts.map((value) => Date.parse(value)) : null;
+    let at = listed ? listed[0] : Date.parse(nextNewsletterAt);
     let guard = 0;
 
-    while (Number.isFinite(at) && guard < 60) {
+    while (Number.isFinite(at) && guard < 120) {
       const day = dayKeyIn(tz, at);
       if (day > range.end) break;
 
@@ -502,8 +519,8 @@ export function keelarrScheduleEvents({ settings = {}, newsletter = null, range,
         });
       }
 
-      at += cadenceDays * DAY_MS;
       guard += 1;
+      at = listed ? listed[guard] : at + cadenceDays * DAY_MS;
     }
   }
 
@@ -542,6 +559,11 @@ export function indexRequesters(requestsData) {
 
 export function requestersFor(event, index) {
   if (!index?.size) return [];
+
+  // A folded Maintainerr day: whoever asked for any title in it.
+  if (Array.isArray(event.items)) {
+    return [...new Set(event.items.flatMap((item) => requestersFor(leavingItemEvent(item), index)))];
+  }
 
   const ids = event.ids || {};
   const keys = event.kind === "movie" || (event.kind === "leaving" && event.tags?.includes("movie"))
