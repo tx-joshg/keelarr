@@ -40,7 +40,7 @@ import { buildPlexIndex, composeNewsletter, findContinueWatching, viewerSince } 
 import { renderNewsletterHtml, renderNewsletterText } from "../newsletter/render.js";
 import { createMailer, describeSmtpError } from "../newsletter/mailer.js";
 import { calendarApi } from "../calendar/sources.js";
-import { normalizeRadarrCalendar, normalizeSonarrCalendar, foldSeasonDrops } from "../calendar/events.js";
+import { dayKeyIn, normalizeRadarrCalendar, normalizeSonarrCalendar, foldSeasonDrops } from "../calendar/events.js";
 import { preferencesPath, preferencesUrl, unsubscribeUrl, verifyViewerToken } from "../newsletter/tokens.js";
 import {
   readNewsletterConfig,
@@ -468,8 +468,9 @@ export class NewsletterService {
   async gatherUpcoming(apps, { now, tz, warnings }) {
     const from = new Date(now).toISOString();
     const to = new Date(now + 7 * DAY_MS).toISOString();
-    const today = new Date(now).toISOString().slice(0, 10);
-    const range = { start: today, end: new Date(now + 7 * DAY_MS).toISOString().slice(0, 10) };
+    // Local days, as the normalizers count them; UTC days drop the evening.
+    const today = dayKeyIn(tz, now);
+    const range = { start: today, end: dayKeyIn(tz, now + 7 * DAY_MS) };
     const [episodes, movies] = await Promise.all([
       apps.sonarr && this.calendar?.sonarr ? this.calendar.sonarr(apps.sonarr.baseUrl, apps.sonarr.key, { from, to }) : null,
       apps.radarr && this.calendar?.radarr ? this.calendar.radarr(apps.radarr.baseUrl, apps.radarr.key, { from, to }) : null

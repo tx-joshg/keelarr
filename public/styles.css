@@ -3007,3 +3007,9 @@ a.header-icon {
   width: 100%;
   margin: 4px 0 8px;
 }
+
+.cal-item-note {
+  color: #9a9a9a;
+  font-size: 11px;
+  margin-left: 6px;
+}

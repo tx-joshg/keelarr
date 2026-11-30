@@ -6,7 +6,7 @@ import { buildEndpoint, inspectNetworkDrivers, resolveLink } from "../wiring/top
 import { readApiKey } from "../wiring/api-keys.js";
 import { getServiceDefinition } from "../service-catalog.js";
 import { cadenceDays } from "../newsletter/config.js";
-import { describeNextNewsletter } from "../newsletter/schedule.js";
+import { NEWSLETTER_TOLERANCE_MS, describeNextNewsletter } from "../newsletter/schedule.js";
 import { libraryApi, maintainerrNewsletterApi, removingCollections, seerrApi } from "../newsletter/sources.js";
 import { readNewsletterConfig, readNewsletterState } from "../newsletter/store.js";
 import { normalizeCalendarConfig } from "../calendar/config.js";
@@ -22,6 +22,7 @@ import {
   normalizeRadarrCalendar,
   normalizeSonarrCalendar,
   rangeInstants,
+  leavingItemEvent,
   requestersFor,
   sortEvents
 } from "../calendar/events.js";
@@ -68,6 +69,31 @@ function positiveIds(value) {
  * from the app's config when needed and never kept. Answers are cached for five
  * minutes, and each app succeeds or fails on its own.
  */
+/**
+ * The newsletter's sends up to a day, from the scheduler's own rules, so a
+ * monthly cadence lands on the first chosen weekday rather than every 28 days.
+ */
+export function upcomingNewsletterSends({ now, newsletter, tz, state, end, limit = 40 }) {
+  const sends = [];
+  let at = now;
+  let assumed = state || {};
+
+  while (sends.length < limit) {
+    const next = describeNextNewsletter({ now: at, config: newsletter, tz, state: assumed });
+    if (!next) break;
+
+    const sendAt = Date.parse(next);
+    const day = dayKeyIn(tz, sendAt);
+    if (day > end) break;
+
+    sends.push(next);
+    assumed = { ...assumed, lastWindowKey: day, lastRunAt: next };
+    at = sendAt + NEWSLETTER_TOLERANCE_MS;
+  }
+
+  return sends;
+}
+
 export class CalendarService {
   constructor({
     logger = null,
@@ -281,8 +307,8 @@ export class CalendarService {
       tasks.push((async () => {
         try {
           const [newsletter, state] = await Promise.all([this.readNewsletterConfig(), this.readNewsletterState()]);
-          const nextNewsletterAt = describeNextNewsletter({ now, config: newsletter, tz, state });
-          const list = keelarrScheduleEvents({ settings, newsletter, range, now, nextNewsletterAt, cadenceDays: cadenceDays(newsletter.cadence) });
+          const newsletterAts = upcomingNewsletterSends({ now, newsletter, tz, state, end: range.end });
+          const list = keelarrScheduleEvents({ settings, newsletter, range, now, newsletterAts, cadenceDays: cadenceDays(newsletter.cadence) });
           events.push(...list);
           report("keelarr", true, null, list.length);
         } catch (error) {
@@ -295,6 +321,7 @@ export class CalendarService {
 
     for (const event of events) {
       event.requestedBy = requestersFor(event, requesters);
+      for (const item of event.items || []) item.requestedBy = requestersFor(leavingItemEvent(item), requesters);
     }
 
     const result = { range, events: sortEvents(events), sources: sources.sort((a, b) => Object.keys(SOURCE_NAMES).indexOf(a.id) - Object.keys(SOURCE_NAMES).indexOf(b.id)), fetchedAt: new Date(now).toISOString() };
