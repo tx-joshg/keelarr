@@ -12,6 +12,7 @@ import { KeelarrError } from "./errors.js";
 import { JobRegistry, buildJobSnapshot } from "./jobs.js";
 import { CUTOVER_STEPS, REVERT_STEPS, rollbackNameFor } from "./app-services/cutover-service.js";
 import { WIRING_STEPS } from "./app-services/wiring-service.js";
+import { createDemoCalendarService } from "./calendar/demo.js";
 
 function clone(value) {
   return structuredClone(value);
@@ -399,6 +400,41 @@ export class DemoKeelarrAppService {
     // identical to live mode; only the Docker work underneath is simulated.
     this.jobs = new JobRegistry();
     this.resetScenario();
+    // The real calendar, fed by invented app answers. The demo stack is
+    // shown with Lidarr, Seerr and Maintainerr too, so every source appears,
+    // and with nightly updates on for Radarr and Sonarr.
+    this.calendarService = createDemoCalendarService({
+      loadSettings: async () => {
+        const base = this.demo.settings;
+        const selected = [...new Set([...base.selectedServiceIds, "lidarr", "seerr", "maintainerr"])];
+        const settings = normalizeSettings({ ...base, selectedServiceIds: selected, autoUpdateEnabled: true });
+        for (const id of ["radarr", "sonarr"]) {
+          if (settings.services[id]) settings.services[id] = { ...settings.services[id], autoUpdate: true };
+        }
+        return settings;
+      },
+      appendActivity: async (entry) => this.pushActivity(entry)
+    });
+  }
+
+  async describeCalendar(query = {}) {
+    return this.calendarService.describe(query);
+  }
+
+  async saveCalendar(input = {}) {
+    return this.calendarService.saveConfig(input);
+  }
+
+  async rotateCalendarFeed() {
+    return this.calendarService.rotateFeed();
+  }
+
+  async calendarFeed(token) {
+    return this.calendarService.feed(token);
+  }
+
+  async runCalendarAction(input = {}) {
+    return this.calendarService.runAction(input);
   }
 
   resetScenario() {

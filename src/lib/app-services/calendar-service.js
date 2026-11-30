@@ -1,0 +1,483 @@
+import { createLogger } from "../logger.js";
+import { KeelarrError } from "../errors.js";
+import { appendActivity, loadSettings } from "../store.js";
+import { inspectContainers } from "../runtimes/index.js";
+import { buildEndpoint, inspectNetworkDrivers, resolveLink } from "../wiring/topology.js";
+import { readApiKey } from "../wiring/api-keys.js";
+import { getServiceDefinition } from "../service-catalog.js";
+import { cadenceDays } from "../newsletter/config.js";
+import { describeNextNewsletter } from "../newsletter/schedule.js";
+import { libraryApi, maintainerrNewsletterApi, removingCollections, seerrApi } from "../newsletter/sources.js";
+import { readNewsletterConfig, readNewsletterState } from "../newsletter/store.js";
+import { normalizeCalendarConfig } from "../calendar/config.js";
+import {
+  dayKeyIn,
+  foldSeasonDrops,
+  indexRequesters,
+  isDayKey,
+  keelarrScheduleEvents,
+  normalizeLidarrCalendar,
+  normalizeMaintainerrCalendar,
+  normalizeRadarrCalendar,
+  normalizeSonarrCalendar,
+  rangeInstants,
+  requestersFor,
+  sortEvents
+} from "../calendar/events.js";
+import { renderIcs } from "../calendar/ics.js";
+import { calendarApi, maintainerrActionApi, searchApi } from "../calendar/sources.js";
+import {
+  feedTokenMatches,
+  newFeedToken,
+  readCalendarConfig,
+  readCalendarSecrets,
+  writeCalendarConfig,
+  writeCalendarSecrets
+} from "../calendar/store.js";
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const CACHE_MS = 5 * 60 * 1000;
+const MAX_RANGE_DAYS = 120;
+
+const SOURCE_NAMES = { sonarr: "Sonarr", radarr: "Radarr", lidarr: "Lidarr", maintainerr: "Maintainerr", seerr: "Seerr", keelarr: "Keelarr" };
+
+function hostAddressFrom(settings) {
+  try {
+    return new URL(settings.hostUrl).hostname;
+  } catch {
+    return null;
+  }
+}
+
+function addDays(day, days) {
+  const date = new Date(`${day}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function positiveIds(value) {
+  return [...new Set([].concat(value ?? []).map(Number).filter((id) => Number.isInteger(id) && id > 0))].slice(0, 200);
+}
+
+/**
+ * The master calendar.
+ *
+ * Reads each app's own calendar the way wiring and the newsletter do: the
+ * address resolved from the controller's side of the network, the API key read
+ * from the app's config when needed and never kept. Answers are cached for five
+ * minutes, and each app succeeds or fails on its own.
+ */
+export class CalendarService {
+  constructor({
+    logger = null,
+    loadSettingsImpl = loadSettings,
+    appendActivityImpl = appendActivity,
+    inspectContainersImpl = inspectContainers,
+    inspectNetworkDriversImpl = inspectNetworkDrivers,
+    readApiKeyImpl = readApiKey,
+    readConfigImpl = readCalendarConfig,
+    writeConfigImpl = writeCalendarConfig,
+    readSecretsImpl = readCalendarSecrets,
+    writeSecretsImpl = writeCalendarSecrets,
+    readNewsletterConfigImpl = readNewsletterConfig,
+    readNewsletterStateImpl = readNewsletterState,
+    calendarApiImpl = calendarApi,
+    searchApiImpl = searchApi,
+    libraryApiImpl = libraryApi,
+    seerrApiImpl = seerrApi,
+    maintainerrApiImpl = maintainerrNewsletterApi,
+    maintainerrActionApiImpl = maintainerrActionApi,
+    nowImpl = () => Date.now()
+  } = {}) {
+    this.logger = logger || createLogger({ bindings: { component: "calendar" } });
+    this.loadSettings = loadSettingsImpl;
+    this.appendActivity = appendActivityImpl;
+    this.inspectContainers = inspectContainersImpl;
+    this.inspectNetworkDrivers = inspectNetworkDriversImpl;
+    this.readApiKey = readApiKeyImpl;
+    this.readConfig = readConfigImpl;
+    this.writeConfig = writeConfigImpl;
+    this.readSecrets = readSecretsImpl;
+    this.writeSecrets = writeSecretsImpl;
+    this.readNewsletterConfig = readNewsletterConfigImpl;
+    this.readNewsletterState = readNewsletterStateImpl;
+    this.calendar = calendarApiImpl;
+    this.search = searchApiImpl;
+    this.library = libraryApiImpl;
+    this.seerr = seerrApiImpl;
+    this.maintainerr = maintainerrApiImpl;
+    this.maintainerrActions = maintainerrActionApiImpl;
+    this.now = nowImpl;
+    this.cache = new Map();
+  }
+
+  clearCache() {
+    this.cache.clear();
+  }
+
+  /* -------------------------------------------------------------- connect */
+
+  /** Where each wanted app answers from the controller's side, and its key. */
+  async connect(settings, ids) {
+    const wanted = ids.filter((id) => settings.selectedServiceIds.includes(id) && settings.services[id]);
+    const services = wanted.map((id) => settings.services[id]);
+    const apps = {};
+    const problems = {};
+
+    if (!services.length) {
+      return { apps, problems };
+    }
+
+    const inspects = await this.inspectContainers(settings, [...services.map((service) => service.containerName), "keelarr"], { logger: this.logger });
+    const byName = new Map((inspects || []).map((inspect) => [String(inspect?.Name || "").replace(/^\//, ""), inspect]));
+    const drivers = await this.inspectNetworkDrivers(
+      settings,
+      (inspects || []).flatMap((inspect) => Object.keys(inspect?.NetworkSettings?.Networks || {})),
+      { logger: this.logger }
+    );
+    const controller = buildEndpoint({ serviceId: "keelarr", name: "Keelarr", containerName: "keelarr", fallbackPort: null, inspect: byName.get("keelarr"), networkDrivers: drivers });
+    const hostAddress = hostAddressFrom(settings);
+
+    for (const service of services) {
+      const endpoint = buildEndpoint({
+        serviceId: service.id,
+        name: service.name,
+        containerName: service.containerName,
+        fallbackPort: getServiceDefinition(service.id)?.defaultPort || service.port,
+        inspect: byName.get(service.containerName),
+        networkDrivers: drivers
+      });
+
+      if (!endpoint.running) {
+        problems[service.id] = `${service.name} is not running.`;
+        continue;
+      }
+
+      const link = resolveLink(controller, endpoint, { hostAddress });
+
+      if (!link.ok) {
+        problems[service.id] = `Keelarr cannot reach ${service.name}: ${link.reason}`;
+        continue;
+      }
+
+      if (service.id === "maintainerr") {
+        apps.maintainerr = { baseUrl: link.baseUrl, key: null, name: service.name };
+        continue;
+      }
+
+      const key = (await this.readApiKey(settings, service, { logger: this.logger })).key;
+
+      if (!key) {
+        problems[service.id] = `Keelarr could not read ${service.name}'s API key.`;
+        continue;
+      }
+
+      apps[service.id] = { baseUrl: link.baseUrl, key, name: service.name };
+    }
+
+    return { apps, problems };
+  }
+
+  /* --------------------------------------------------------------- events */
+
+  normalizeRange(start, end, tz) {
+    const today = dayKeyIn(tz, this.now());
+    const from = isDayKey(start) ? start : addDays(today, -7);
+    let to = isDayKey(end) ? end : addDays(from, 41);
+
+    if (to < from) to = from;
+    if ((Date.parse(to) - Date.parse(from)) / DAY_MS > MAX_RANGE_DAYS) to = addDays(from, MAX_RANGE_DAYS);
+
+    return { start: from, end: to };
+  }
+
+  /**
+   * Every event in a range of local days, each app read once. `sources` says
+   * which apps answered, so the page can name the one that did not.
+   */
+  async gather(range, { config, settings, force = false } = {}) {
+    const tz = settings.tz || "UTC";
+    const cacheKey = JSON.stringify([range, config.sources, config.radarrReleases, config.showUnmonitored, config.foldSeasonDrops, tz]);
+    const cached = this.cache.get(cacheKey);
+
+    if (!force && cached && this.now() - cached.at < CACHE_MS) {
+      return cached.result;
+    }
+
+    const now = this.now();
+    const { from, to } = rangeInstants(range);
+    const want = ["sonarr", "radarr", "lidarr", "maintainerr"].filter((id) => config.sources[id]);
+    // Maintainerr's records carry ids, not titles: Radarr and Sonarr name them.
+    const connectIds = [...new Set([...want, "seerr", ...(config.sources.maintainerr ? ["radarr", "sonarr"] : [])])];
+    const { apps, problems } = await this.connect(settings, connectIds);
+    const sources = [];
+    const events = [];
+    const unmonitored = config.showUnmonitored;
+
+    const report = (id, ok, error = null, count = 0) => sources.push({ id, name: SOURCE_NAMES[id], ok, error, count });
+    const absent = (id) => !settings.selectedServiceIds.includes(id);
+
+    const tasks = [];
+
+    if (config.sources.sonarr && !absent("sonarr")) {
+      tasks.push((async () => {
+        if (!apps.sonarr) return report("sonarr", false, problems.sonarr);
+        const result = await this.calendar.sonarr(apps.sonarr.baseUrl, apps.sonarr.key, { from, to, unmonitored });
+        if (!result.ok) return report("sonarr", false, `Sonarr: ${result.error}`);
+        let list = normalizeSonarrCalendar(result.data, { now, tz, range });
+        if (config.foldSeasonDrops) list = foldSeasonDrops(list);
+        events.push(...list);
+        report("sonarr", true, null, list.length);
+      })());
+    }
+
+    if (config.sources.radarr && !absent("radarr")) {
+      tasks.push((async () => {
+        if (!apps.radarr) return report("radarr", false, problems.radarr);
+        const result = await this.calendar.radarr(apps.radarr.baseUrl, apps.radarr.key, { from, to, unmonitored });
+        if (!result.ok) return report("radarr", false, `Radarr: ${result.error}`);
+        const list = normalizeRadarrCalendar(result.data, { now, tz, range, releases: config.radarrReleases });
+        events.push(...list);
+        report("radarr", true, null, list.length);
+      })());
+    }
+
+    if (config.sources.lidarr && !absent("lidarr")) {
+      tasks.push((async () => {
+        if (!apps.lidarr) return report("lidarr", false, problems.lidarr);
+        const result = await this.calendar.lidarr(apps.lidarr.baseUrl, apps.lidarr.key, { from, to, unmonitored });
+        if (!result.ok) return report("lidarr", false, `Lidarr: ${result.error}`);
+        const list = normalizeLidarrCalendar(result.data, { now, tz, range });
+        events.push(...list);
+        report("lidarr", true, null, list.length);
+      })());
+    }
+
+    if (config.sources.maintainerr && !absent("maintainerr")) {
+      tasks.push((async () => {
+        if (!apps.maintainerr) return report("maintainerr", false, problems.maintainerr);
+        const list = await this.gatherLeaving(apps, { now, tz, range });
+        if (!list.ok) return report("maintainerr", false, list.error);
+        events.push(...list.events);
+        report("maintainerr", true, list.error, list.events.length);
+      })());
+    }
+
+    let requesters = new Map();
+
+    if (!absent("seerr")) {
+      tasks.push((async () => {
+        if (!apps.seerr) return report("seerr", false, problems.seerr || "Seerr is not reachable.");
+        const result = await this.seerr.requests(apps.seerr.baseUrl, apps.seerr.key);
+        if (!result.ok) return report("seerr", false, `Seerr: ${result.error}`);
+        requesters = indexRequesters(result.data);
+        report("seerr", true, null, requesters.size);
+      })());
+    }
+
+    if (config.sources.keelarr) {
+      tasks.push((async () => {
+        try {
+          const [newsletter, state] = await Promise.all([this.readNewsletterConfig(), this.readNewsletterState()]);
+          const nextNewsletterAt = describeNextNewsletter({ now, config: newsletter, tz, state });
+          const list = keelarrScheduleEvents({ settings, newsletter, range, now, nextNewsletterAt, cadenceDays: cadenceDays(newsletter.cadence) });
+          events.push(...list);
+          report("keelarr", true, null, list.length);
+        } catch (error) {
+          report("keelarr", false, `Keelarr's schedule: ${error.message}`);
+        }
+      })());
+    }
+
+    await Promise.all(tasks);
+
+    for (const event of events) {
+      event.requestedBy = requestersFor(event, requesters);
+    }
+
+    const result = { range, events: sortEvents(events), sources: sources.sort((a, b) => Object.keys(SOURCE_NAMES).indexOf(a.id) - Object.keys(SOURCE_NAMES).indexOf(b.id)), fetchedAt: new Date(now).toISOString() };
+    this.cache.set(cacheKey, { at: now, result });
+
+    if (this.cache.size > 30) {
+      this.cache.delete(this.cache.keys().next().value);
+    }
+
+    return result;
+  }
+
+  async gatherLeaving(apps, { now, tz, range }) {
+    const collections = await this.maintainerr.collections(apps.maintainerr.baseUrl);
+
+    if (!collections.ok) {
+      return { ok: false, error: `Maintainerr: ${collections.error}`, events: [] };
+    }
+
+    const removing = removingCollections(collections.data);
+    const mediaByCollection = new Map();
+    const notes = [];
+
+    for (const collection of removing) {
+      const media = await this.maintainerr.media(apps.maintainerr.baseUrl, collection.id);
+      if (media.ok) mediaByCollection.set(collection.id, Array.isArray(media.data) ? media.data : Array.isArray(media.data?.items) ? media.data.items : []);
+      else notes.push(`Maintainerr did not list "${collection.title}".`);
+    }
+
+    const [movies, series] = await Promise.all([
+      removing.some((collection) => collection.type === "movie") && apps.radarr ? this.library.movies(apps.radarr.baseUrl, apps.radarr.key) : { ok: true, data: [] },
+      removing.some((collection) => collection.type !== "movie") && apps.sonarr ? this.library.series(apps.sonarr.baseUrl, apps.sonarr.key) : { ok: true, data: [] }
+    ]);
+
+    if (!movies.ok || !series.ok) notes.push("Some titles could not be named, because Radarr or Sonarr did not answer.");
+
+    return {
+      ok: true,
+      error: notes.length ? notes.join(" ") : null,
+      events: normalizeMaintainerrCalendar({ collections: removing, mediaByCollection, movies: movies.data || [], series: series.data || [], now, tz, range })
+    };
+  }
+
+  /** The calendar page: events for a range, the settings, and the feed's path. */
+  async describe({ start, end, force = false } = {}) {
+    const [settings, config, secrets] = await Promise.all([this.loadSettings(), this.readConfig(), this.readSecrets()]);
+    const tz = settings.tz || "UTC";
+    const range = this.normalizeRange(start, end, tz);
+    const result = await this.gather(range, { config, settings, force: force === true || force === "1" });
+
+    return {
+      ok: true,
+      tz,
+      today: dayKeyIn(tz, this.now()),
+      config,
+      feed: { enabled: config.feedEnabled, path: config.feedEnabled ? `/calendar/feed/${secrets.feedToken}.ics` : null },
+      ...result
+    };
+  }
+
+  /* ------------------------------------------------------------- settings */
+
+  async saveConfig(input = {}) {
+    const current = await this.readConfig();
+    const incoming = input.config && typeof input.config === "object" ? input.config : input;
+    const config = await this.writeConfig(normalizeCalendarConfig({
+      ...current,
+      ...incoming,
+      sources: { ...current.sources, ...(incoming.sources || {}) },
+      radarrReleases: { ...current.radarrReleases, ...(incoming.radarrReleases || {}) }
+    }));
+    this.clearCache();
+
+    if (config.feedEnabled !== current.feedEnabled) {
+      await this.appendActivity({
+        kind: "calendar",
+        level: "info",
+        message: config.feedEnabled ? "Calendar feed turned on." : "Calendar feed turned off. Its link no longer works."
+      }).catch(() => {});
+    }
+
+    const secrets = await this.readSecrets();
+    return { ok: true, config, feed: { enabled: config.feedEnabled, path: config.feedEnabled ? `/calendar/feed/${secrets.feedToken}.ics` : null } };
+  }
+
+  async rotateFeed() {
+    const secrets = await this.readSecrets();
+    const updated = await this.writeSecrets({ ...secrets, feedToken: newFeedToken() });
+    const config = await this.readConfig();
+
+    await this.appendActivity({ kind: "calendar", level: "info", message: "Calendar feed link replaced. The old link no longer works." }).catch(() => {});
+
+    return { ok: true, feed: { enabled: config.feedEnabled, path: config.feedEnabled ? `/calendar/feed/${updated.feedToken}.ics` : null } };
+  }
+
+  /* ----------------------------------------------------------------- feed */
+
+  /** The .ics body for a token, or null when the feed is off or the token is wrong. */
+  async feed(token) {
+    const [config, secrets] = await Promise.all([this.readConfig(), this.readSecrets()]);
+
+    if (!config.feedEnabled || !feedTokenMatches(secrets.feedToken, String(token || ""))) {
+      return null;
+    }
+
+    const settings = await this.loadSettings();
+    const tz = settings.tz || "UTC";
+    const today = dayKeyIn(tz, this.now());
+    const range = { start: addDays(today, -config.feedPastDays), end: addDays(today, config.feedFutureDays) };
+    const result = await this.gather(range, { config, settings });
+    const events = result.events.filter((event) => event.kind !== "update");
+
+    return renderIcs(events, { tz, now: this.now(), name: "Keelarr", host: "keelarr" });
+  }
+
+  /* -------------------------------------------------------------- actions */
+
+  /**
+   * Search now, or Keep. What to act on is named by the ids the event
+   * carried; each is checked for shape here, and the app itself decides
+   * whether it exists.
+   */
+  async runAction(input = {}) {
+    const action = String(input.action || "");
+    const settings = await this.loadSettings();
+
+    if (action === "search") {
+      const app = String(input.source || "");
+      const ids = positiveIds(app === "sonarr" ? input.episodeIds : app === "radarr" ? input.movieIds : app === "lidarr" ? input.albumIds : []);
+
+      if (!["sonarr", "radarr", "lidarr"].includes(app) || !ids.length) {
+        throw new KeelarrError("Nothing to search for.", { statusCode: 400 });
+      }
+
+      const { apps, problems } = await this.connect(settings, [app]);
+
+      if (!apps[app]) {
+        throw new KeelarrError(problems[app] || `${SOURCE_NAMES[app]} is not in your stack.`, { statusCode: 409 });
+      }
+
+      const result = await this.search[app](apps[app].baseUrl, apps[app].key, ids);
+
+      if (!result.ok) {
+        throw new KeelarrError(`${SOURCE_NAMES[app]}: ${result.error}`, { statusCode: 502 });
+      }
+
+      const label = String(input.label || "").slice(0, 160);
+      await this.appendActivity({ kind: "calendar", level: "info", message: `Asked ${SOURCE_NAMES[app]} to search${label ? ` for ${label}` : ""}.` }).catch(() => {});
+      this.clearCache();
+
+      return { ok: true, message: `${SOURCE_NAMES[app]} is searching. It shows in ${SOURCE_NAMES[app]}'s tasks.` };
+    }
+
+    if (action === "keep") {
+      const collectionId = Number(input.collectionId);
+      const mediaServerId = String(input.mediaServerId || "");
+
+      if (!Number.isInteger(collectionId) || collectionId <= 0 || !/^[A-Za-z0-9_-]{1,64}$/.test(mediaServerId)) {
+        throw new KeelarrError("That title cannot be kept from here.", { statusCode: 400 });
+      }
+
+      const { apps, problems } = await this.connect(settings, ["maintainerr"]);
+
+      if (!apps.maintainerr) {
+        throw new KeelarrError(problems.maintainerr || "Maintainerr is not in your stack.", { statusCode: 409 });
+      }
+
+      const result = await this.maintainerrActions.keep(apps.maintainerr.baseUrl, { collectionId, mediaServerId });
+
+      if (!result.ok) {
+        throw new KeelarrError(`Maintainerr: ${result.status === 409 ? "a rule run is in progress. Try again in a minute." : result.error}`, { statusCode: 502 });
+      }
+
+      // Maintainerr answers 201 with its own verdict inside.
+      if (result.data && typeof result.data === "object" && Number(result.data.code) === 0) {
+        throw new KeelarrError(`Maintainerr: ${String(result.data.message || "it did not keep the title.").slice(0, 200)}`, { statusCode: 502 });
+      }
+
+      const label = String(input.label || "").slice(0, 160);
+      await this.appendActivity({ kind: "calendar", level: "info", message: `Kept ${label || "a title"} out of a Maintainerr removal collection.` }).catch(() => {});
+      this.clearCache();
+
+      return { ok: true, message: `Kept${label ? ` ${label}` : ""}. Maintainerr won't remove it with this collection.` };
+    }
+
+    throw new KeelarrError("Unknown calendar action.", { statusCode: 400 });
+  }
+}

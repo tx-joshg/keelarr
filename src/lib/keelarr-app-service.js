@@ -8,6 +8,7 @@ import { ManagedStackService } from "./app-services/managed-stack-service.js";
 import { RemovalService } from "./app-services/removal-service.js";
 import { WiringService } from "./app-services/wiring-service.js";
 import { NewsletterService } from "./app-services/newsletter-service.js";
+import { CalendarService } from "./app-services/calendar-service.js";
 import { buildJobSnapshot } from "./jobs.js";
 import { evaluateCompatibility } from "./compatibility.js";
 import { buildWizardView } from "./setup-wizard.js";
@@ -55,6 +56,7 @@ export class KeelarrAppService {
       jobs: this.cutoverService.jobs,
       logger
     });
+    this.calendarService = new CalendarService({ logger });
     // One claim shared by everything that mutates the stack, so a cutover
     // cannot start in the gap between checking that an update is safe and the
     // controller being replaced.
@@ -97,6 +99,26 @@ export class KeelarrAppService {
     this.stopUpdateSchedule?.();
     this.stopAutoUpdateSchedule?.();
     this.stopNewsletterSchedule?.();
+  }
+
+  async describeCalendar(query = {}) {
+    return this.calendarService.describe(query);
+  }
+
+  async saveCalendar(input = {}) {
+    return this.calendarService.saveConfig(input);
+  }
+
+  async rotateCalendarFeed() {
+    return this.calendarService.rotateFeed();
+  }
+
+  async calendarFeed(token) {
+    return this.calendarService.feed(token);
+  }
+
+  async runCalendarAction(input = {}) {
+    return this.calendarService.runAction(input);
   }
 
   async describeNewsletter() {

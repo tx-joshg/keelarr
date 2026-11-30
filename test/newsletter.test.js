@@ -730,7 +730,7 @@ test("a viewer's choices are saved only with their own link, and only within wha
 
   const listed = service.describeViewer({ id: "11", name: "Sam", email: "sam@example.com" }, config({ recipients: ["11"] }), state());
   assert.match(listed.choices, /Every two weeks/);
-  assert.match(listed.choices, /No Continue watching, Leaving soon, Your watching stats/);
+  assert.match(listed.choices, /No Continue watching, Coming up, Leaving soon, Your watching stats/);
 
   await service.savePreferences("11", token, { cadence: "biweekly" });
   assert.ok(state().users["11"].unsubscribedAt, "leaving the box unticked unsubscribes");

@@ -316,6 +316,53 @@ function buildLeavingSoon({ leaving, history, movieHistory, requests, watched, n
   };
 }
 
+/**
+ * This week's episodes of shows they watch and releases they asked for, from
+ * the same calendar the Keelarr Calendar page reads. Only what is theirs: a
+ * show they have not watched, or a movie someone else wanted, is left out.
+ */
+export function buildComingUp({ upcoming = [], history = [], requests, watched, now, tz, limit }) {
+  if (!upcoming.length) {
+    return null;
+  }
+
+  const seen = new Set();
+  const items = [];
+
+  for (const event of [...upcoming].sort((a, b) => String(a.start).localeCompare(String(b.start)))) {
+    const isMovie = event.kind === "movie";
+    const item = { kind: isMovie ? "movie" : "show", tmdbId: event.ids?.tmdbId, tvdbId: event.ids?.tvdbId };
+    const isRequested = requested(item, requests);
+    const isWatched = !isMovie && (watched.get(titleKey(event.title)) || 0) > 0;
+
+    if (!isRequested && !isWatched) continue;
+
+    const key = `${item.kind}:${titleKey(event.title)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+
+    const day = event.allDay ? new Date(`${event.day}T12:00:00Z`) : new Date(event.start);
+    const when = day.toLocaleDateString("en-US", { timeZone: event.allDay ? "UTC" : tz || "UTC", weekday: "short", month: "short", day: "numeric" });
+    const detail = isMovie
+      ? event.subtitle.split(" · ")[0]
+      : event.folded ? `${event.folded} episodes` : event.subtitle.split(" · ")[0];
+
+    items.push({
+      title: event.title,
+      caption: `${when} · ${detail}`,
+      image: event.poster,
+      badge: isRequested ? "You asked" : event.note || null,
+      url: null
+    });
+  }
+
+  if (!items.length) {
+    return null;
+  }
+
+  return { items: items.slice(0, Math.min(limit, 8)), more: Math.max(0, items.length - Math.min(limit, 8)) };
+}
+
 function plural(count, one, many = `${one}s`) {
   return `${count} ${count === 1 ? one : many}`;
 }
@@ -352,6 +399,7 @@ export function composeNewsletter({
   stats = null,
   upNext = [],
   leaving = [],
+  upcoming = [],
   artIndex = new Map(),
   plexIndex = { movies: new Map(), shows: new Map() },
   serverId = null
@@ -476,6 +524,8 @@ export function composeNewsletter({
     continueWatching = items.length ? { items } : null;
   }
 
+  const comingUp = sections.comingUp ? buildComingUp({ upcoming, history, requests, watched, now, tz, limit }) : null;
+
   const leavingSoon = sections.leavingSoon ? buildLeavingSoon({ leaving, history, movieHistory, requests, watched, now, limit, links }) : null;
 
   const statsSection = sections.stats ? buildStats({ stats, history, now, tz }) : null;
@@ -525,6 +575,7 @@ export function composeNewsletter({
     newMovies,
     newTv,
     continueWatching,
+    comingUp,
     leavingSoon,
     stats: statsSection,
     requestUrl: config.seerrPublicUrl || null,

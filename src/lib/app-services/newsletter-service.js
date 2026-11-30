@@ -39,6 +39,8 @@ import {
 import { buildPlexIndex, composeNewsletter, findContinueWatching, viewerSince } from "../newsletter/compose.js";
 import { renderNewsletterHtml, renderNewsletterText } from "../newsletter/render.js";
 import { createMailer, describeSmtpError } from "../newsletter/mailer.js";
+import { calendarApi } from "../calendar/sources.js";
+import { normalizeRadarrCalendar, normalizeSonarrCalendar, foldSeasonDrops } from "../calendar/events.js";
 import { preferencesPath, preferencesUrl, unsubscribeUrl, verifyViewerToken } from "../newsletter/tokens.js";
 import {
   readNewsletterConfig,
@@ -105,6 +107,7 @@ export class NewsletterService {
     seerrApiImpl = seerrApi,
     libraryApiImpl = libraryApi,
     maintainerrApiImpl = maintainerrNewsletterApi,
+    calendarApiImpl = calendarApi,
     createMailerImpl = createMailer,
     nowImpl = () => Date.now(),
     env = process.env
@@ -127,6 +130,7 @@ export class NewsletterService {
     this.seerr = seerrApiImpl;
     this.library = libraryApiImpl;
     this.maintainerr = maintainerrApiImpl;
+    this.calendar = calendarApiImpl;
     this.createMailer = createMailerImpl;
     this.now = nowImpl;
     this.env = env;
@@ -370,7 +374,7 @@ export class NewsletterService {
    * Everything shared by every viewer in one run, fetched once: what arrived,
    * who asked for what, and how Plex knows each title.
    */
-  async gatherShared({ apps, warnings }, sinceEpoch, { config = null, now = this.now() } = {}) {
+  async gatherShared({ apps, warnings }, sinceEpoch, { config = null, now = this.now(), tz = "UTC" } = {}) {
     const since = new Date(sinceEpoch).toISOString();
     const tautulli = apps.tautulli;
     const [users, server, recent] = await Promise.all([
@@ -394,6 +398,7 @@ export class NewsletterService {
       requests: new Map(),
       artIndex: new Map(),
       leaving: [],
+      upcoming: [],
       sonarr: apps.sonarr || null,
       // Whether each arrivals source answered. A viewer's watermark for a
       // source moves only when it did, so a Radarr outage does not drop that
@@ -439,6 +444,10 @@ export class NewsletterService {
       shared.leaving = await this.gatherLeaving(apps.maintainerr, { movieList, seriesList, now, windowDays: config?.leavingSoonDays ?? 14, warnings });
     }
 
+    if (config?.sections?.comingUp !== false && (apps.sonarr || apps.radarr)) {
+      shared.upcoming = await this.gatherUpcoming(apps, { now, tz, warnings });
+    }
+
     if (apps.seerr) {
       const [seerrUsers, requests] = await Promise.all([
         this.seerr.users(apps.seerr.baseUrl, apps.seerr.key),
@@ -449,6 +458,31 @@ export class NewsletterService {
     }
 
     return shared;
+  }
+
+  /**
+   * The next seven days from Sonarr's and Radarr's calendars, for Coming up.
+   * Movies count from their digital or physical release; cinema dates would
+   * promise something nobody can watch at home.
+   */
+  async gatherUpcoming(apps, { now, tz, warnings }) {
+    const from = new Date(now).toISOString();
+    const to = new Date(now + 7 * DAY_MS).toISOString();
+    const today = new Date(now).toISOString().slice(0, 10);
+    const range = { start: today, end: new Date(now + 7 * DAY_MS).toISOString().slice(0, 10) };
+    const [episodes, movies] = await Promise.all([
+      apps.sonarr && this.calendar?.sonarr ? this.calendar.sonarr(apps.sonarr.baseUrl, apps.sonarr.key, { from, to }) : null,
+      apps.radarr && this.calendar?.radarr ? this.calendar.radarr(apps.radarr.baseUrl, apps.radarr.key, { from, to }) : null
+    ]);
+    const events = [];
+
+    if (episodes?.ok) events.push(...foldSeasonDrops(normalizeSonarrCalendar(episodes.data, { now, tz, range })).filter((event) => Date.parse(event.start) >= now));
+    else if (episodes) warnings.push(`Sonarr's calendar: ${episodes.error} Coming up leaves out TV.`);
+
+    if (movies?.ok) events.push(...normalizeRadarrCalendar(movies.data, { now, tz, range, releases: { cinema: false, digital: true, physical: true } }).filter((event) => event.day >= today));
+    else if (movies) warnings.push(`Radarr's calendar: ${movies.error} Coming up leaves out movies.`);
+
+    return events.filter((event) => event.status !== "downloaded");
   }
 
   /** Maintainerr's removal queue, named and dated. A failure only drops the section. */
@@ -534,6 +568,7 @@ export class NewsletterService {
       tz: settings.tz,
       config: configForViewer(config, record.prefs),
       leaving: shared.leaving || [],
+      upcoming: shared.upcoming || [],
       movies: shared.movies,
       shows: shared.shows,
       requests: shared.requests.get(viewer.id) || null,
@@ -584,7 +619,7 @@ export class NewsletterService {
       throw new KeelarrError("That viewer is not on this Plex server.", { statusCode: 404 });
     }
 
-    const shared = await this.gatherShared(connection, this.oldestSince([viewer], config, state, now), { config, now });
+    const shared = await this.gatherShared(connection, this.oldestSince([viewer], config, state, now), { config, now, tz: settings.tz });
     const perViewer = await this.gatherViewer(connection, shared, viewer, now);
     const email = this.buildEmail({ viewer, shared, perViewer, config, settings, state, secrets, now });
 
@@ -635,7 +670,7 @@ export class NewsletterService {
       kind: "newsletter",
       subject: { serviceId: "newsletter", trigger },
       steps: [
-        { name: "gather", label: "Read Tautulli, Seerr, Radarr and Sonarr" },
+        { name: "gather", label: "Read Tautulli, Seerr, Radarr, Sonarr and Maintainerr" },
         { name: "send", label: "Send each viewer's email" }
       ]
     });
@@ -674,7 +709,7 @@ export class NewsletterService {
 
       const viewers = normalizeTautulliUsers(usersResult.data);
       recipients = viewers.filter((viewer) => this.describeViewer(viewer, config, state).status === "included");
-      shared = await this.gatherShared(connection, this.oldestSince(recipients, config, state, now), { config, now });
+      shared = await this.gatherShared(connection, this.oldestSince(recipients, config, state, now), { config, now, tz: settings.tz });
       const warnings = connection.warnings.length ? ` ${connection.warnings.join(" ")}` : "";
       return { detail: `${recipients.length} viewer${recipients.length === 1 ? "" : "s"} to send to.${warnings}` };
     });
