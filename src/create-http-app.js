@@ -303,6 +303,31 @@ export function createHttpApp({
   });
 
   /**
+   * The calendar's subscribable feed. Open without the password, like the
+   * newsletter's pages, because a phone's calendar app cannot sign in: the
+   * long random token in the path is the credential, it only works while the
+   * feed is turned on, and replacing it revokes every copy of the old link.
+   * It serves titles and dates and nothing else.
+   */
+  app.get("/calendar/feed/:file", async (request, response, next) => {
+    try {
+      const match = /^([A-Za-z0-9_-]{24,128})\.ics$/.exec(String(request.params.file || ""));
+      const body = match && typeof keelarrApp.calendarFeed === "function" ? await keelarrApp.calendarFeed(match[1]) : null;
+
+      if (!body) {
+        response.status(404).type("text/plain").send("No calendar here.");
+        return;
+      }
+
+      response.setHeader("Cache-Control", "private, max-age=300");
+      response.setHeader("X-Robots-Tag", "noindex");
+      response.type("text/calendar; charset=utf-8").send(body);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  /**
    * Everything else under /api is gated.
    *
    * Keelarr drives the Docker socket, so an unauthenticated caller here could
@@ -662,6 +687,27 @@ export function createHttpApp({
       next(error);
     }
   };
+
+  const calendarRoute = (handler) => async (request, response, next) => {
+    try {
+      if (typeof keelarrApp.describeCalendar !== "function") {
+        throw new KeelarrHttpError("The calendar is not available.", 404);
+      }
+
+      response.json(await handler(request));
+    } catch (error) {
+      next(error);
+    }
+  };
+
+  app.get("/api/calendar", calendarRoute((request) => keelarrApp.describeCalendar({
+    start: String(request.query.start || ""),
+    end: String(request.query.end || ""),
+    force: request.query.refresh === "1"
+  })));
+  app.post("/api/calendar", calendarRoute((request) => keelarrApp.saveCalendar(request.body || {})));
+  app.post("/api/calendar/feed/rotate", calendarRoute(() => keelarrApp.rotateCalendarFeed()));
+  app.post("/api/calendar/actions", calendarRoute((request) => keelarrApp.runCalendarAction(request.body || {})));
 
   app.get("/api/newsletter", newsletterRoute(() => keelarrApp.describeNewsletter()));
   app.post("/api/newsletter", newsletterRoute((request) => keelarrApp.saveNewsletter(request.body || {})));

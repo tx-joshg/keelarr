@@ -1153,6 +1153,12 @@ function renderSidebarNav() {
       badge: ""
     },
     {
+      id: "calendar",
+      label: "Calendar",
+      icon: "fa-regular fa-calendar-days",
+      badge: calendarBadge()
+    },
+    {
       id: "newsletter",
       label: "Newsletter",
       icon: "fa-solid fa-envelope-open-text",
@@ -1235,7 +1241,7 @@ function toolbarButtons() {
 
   // The newsletter page has its own Save at the bottom; the Settings buttons
   // here would save the other form.
-  if (ui.view === "newsletter") {
+  if (ui.view === "newsletter" || ui.view === "calendar") {
     return [];
   }
 
@@ -2718,6 +2724,10 @@ function renderCurrentView() {
     return renderNewsletterView();
   }
 
+  if (ui.view === "calendar") {
+    return renderCalendarView();
+  }
+
   return renderSettingsView();
 }
 
@@ -3308,6 +3318,7 @@ function render() {
         ${renderRemovalModal()}
         ${renderWiringModal()}
         ${renderWizardModal()}
+        ${renderCalendarModal()}
       </div>
     `;
 
@@ -5443,6 +5454,7 @@ const NEWSLETTER_SECTIONS = [
   { id: "newMovies", label: "New movies", help: "Everything Radarr imported since their last email. Upgrades are left out." },
   { id: "newTv", label: "New on TV", help: "Grouped by show, shows they watch first." },
   { id: "continueWatching", label: "Continue watching", help: "What they started in the last 60 days and did not finish, and the next episode waiting." },
+  { id: "comingUp", label: "Coming up", help: "The next seven days from the calendar: new episodes of shows they watch, and movies they asked for once they can be watched at home." },
   { id: "leavingSoon", label: "Leaving soon", help: "What Maintainerr will remove in the next few days: things they started or asked for first. Movies they finished are left out." },
   { id: "stats", label: "Their stats", help: "Hours watched in the last 90 days and all time. Only ever their own." }
 ];
@@ -6014,5 +6026,698 @@ async function startSession() {
     render();
   }
 }
+
+/* ------------------------------------------------------------- calendar */
+
+// The calendar's own sources, in the order the controller reports them.
+const CAL_SOURCE_INFO = {
+  sonarr: { label: "Sonarr", noun: "Episodes" },
+  radarr: { label: "Radarr", noun: "Movies" },
+  lidarr: { label: "Lidarr", noun: "Albums" },
+  maintainerr: { label: "Leaving", noun: "Maintainerr removals" },
+  keelarr: { label: "Keelarr", noun: "Updates and newsletter" }
+};
+const CAL_SOURCES = Object.entries(CAL_SOURCE_INFO).map(([id, info]) => ({ id, ...info }));
+const CAL_STATUS = {
+  downloaded: { label: "Downloaded", tone: "good" },
+  airing: { label: "Airing now", tone: "info" },
+  aired: { label: "Aired, importing", tone: "info" },
+  missing: { label: "Missing", tone: "bad" },
+  upcoming: { label: "Upcoming", tone: "info" },
+  leaving: { label: "Leaving", tone: "bad" },
+  scheduled: { label: "Scheduled", tone: "muted" }
+};
+const CAL_WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const CAL_MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+/** Today's media count, once the calendar has been opened. */
+function calendarBadge() {
+  const data = ui.calendar?.data;
+  if (!data) return "";
+  const count = data.events.filter((event) => event.day === data.today && event.source !== "keelarr").length;
+  return count ? String(count) : "";
+}
+
+function calendarUi() {
+  if (!ui.calendar) {
+    let view = null;
+    try {
+      view = window.localStorage.getItem("keelarr.calendar.view");
+    } catch {
+      view = null;
+    }
+
+    ui.calendar = {
+      view: ["month", "week", "agenda"].includes(view) ? view : null,
+      anchor: null,
+      data: null,
+      rangeKey: null,
+      loading: false,
+      error: null,
+      hidden: new Set(),
+      requestedOnly: false,
+      selectedId: null,
+      dayOpen: null,
+      confirmKeep: false,
+      settingsOpen: false,
+      form: null,
+      acting: false
+    };
+  }
+
+  return ui.calendar;
+}
+
+function calAddDays(day, days) {
+  const date = new Date(`${day}T12:00:00Z`);
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+function calWeekday(day) {
+  return new Date(`${day}T12:00:00Z`).getUTCDay();
+}
+
+function calStartOfWeek(day, weekStart) {
+  return calAddDays(day, -((calWeekday(day) - weekStart + 7) % 7));
+}
+
+function calCurrentView(cal) {
+  if (cal.view) return cal.view;
+  const configured = cal.data?.config?.defaultView || "month";
+  // A month grid is unreadable at phone width; the agenda is the phone's view.
+  return configured === "month" && window.matchMedia?.("(max-width: 700px)").matches ? "agenda" : configured;
+}
+
+function calRange(cal) {
+  const view = calCurrentView(cal);
+  const weekStart = cal.data?.config?.weekStart ?? 0;
+  const anchor = cal.anchor || cal.data?.today || new Date().toISOString().slice(0, 10);
+
+  if (view === "week") {
+    const start = calStartOfWeek(anchor, weekStart);
+    return { start, end: calAddDays(start, 6) };
+  }
+
+  if (view === "agenda") {
+    return { start: anchor, end: calAddDays(anchor, 27) };
+  }
+
+  const first = `${anchor.slice(0, 7)}-01`;
+  const start = calStartOfWeek(first, weekStart);
+  return { start, end: calAddDays(start, 41) };
+}
+
+async function loadCalendar({ refresh = false } = {}) {
+  const cal = calendarUi();
+  const range = calRange(cal);
+  const key = `${range.start}|${range.end}`;
+  cal.loading = true;
+  cal.error = null;
+  render();
+
+  try {
+    const params = new URLSearchParams({ start: range.start, end: range.end, ...(refresh ? { refresh: "1" } : {}) });
+    const data = await request(`/api/calendar?${params}`);
+    cal.data = data;
+    cal.rangeKey = key;
+    if (!cal.anchor) cal.anchor = data.today;
+    if (!cal.form) cal.form = structuredClone(data.config);
+    // The first answer may change the default view, and so the range.
+    const wanted = calRange(cal);
+    if (`${wanted.start}|${wanted.end}` !== key) {
+      cal.loading = false;
+      return loadCalendar();
+    }
+  } catch (error) {
+    cal.error = error.message;
+  } finally {
+    cal.loading = false;
+    render();
+  }
+}
+
+function calVisibleEvents(cal) {
+  const events = cal.data?.events || [];
+  return events.filter((event) =>
+    !cal.hidden.has(event.source)
+    && (!cal.requestedOnly || event.source === "keelarr" || event.requestedBy?.length));
+}
+
+function calEventTime(event, tz) {
+  if (event.allDay) return "";
+
+  if (event.wallClock) {
+    const [hour, minute] = event.start.slice(11, 16).split(":").map(Number);
+    const suffix = hour >= 12 ? "p" : "a";
+    return `${hour % 12 || 12}${minute ? `:${String(minute).padStart(2, "0")}` : ""}${suffix}`;
+  }
+
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).formatToParts(new Date(event.start));
+    const hour = parts.find((part) => part.type === "hour")?.value;
+    const minute = parts.find((part) => part.type === "minute")?.value;
+    const period = (parts.find((part) => part.type === "dayPeriod")?.value || "").toLowerCase().startsWith("p") ? "p" : "a";
+    return `${hour}${minute && minute !== "00" ? `:${minute}` : ""}${period}`;
+  } catch {
+    return "";
+  }
+}
+
+function calDayLabel(day, today, { long = false } = {}) {
+  const date = new Date(`${day}T12:00:00Z`);
+  const text = date.toLocaleDateString("en-US", { timeZone: "UTC", weekday: long ? "long" : "short", month: "short", day: "numeric" });
+
+  if (day === today) return `Today, ${text}`;
+  if (day === calAddDays(today, 1)) return `Tomorrow, ${text}`;
+  return text;
+}
+
+function calTitleFor(cal) {
+  const view = calCurrentView(cal);
+  const range = calRange(cal);
+  const anchor = cal.anchor || cal.data?.today;
+
+  if (!anchor) return "Calendar";
+  if (view === "month") return `${CAL_MONTHS[Number(anchor.slice(5, 7)) - 1]} ${anchor.slice(0, 4)}`;
+
+  const from = new Date(`${range.start}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric" });
+  const to = new Date(`${range.end}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" });
+  return `${from} to ${to}`;
+}
+
+function calChip(event, tz) {
+  const status = event.status || "upcoming";
+  const time = calEventTime(event, tz);
+  const mark = status === "downloaded" ? '<i class="fa-solid fa-check cal-chip-mark"></i>' : status === "missing" ? '<i class="fa-solid fa-circle-exclamation cal-chip-mark"></i>' : "";
+  const label = event.folded ? `${event.title} (${event.folded} episodes)` : event.kind === "episode" ? `${event.title} ${event.subtitle.split(" · ")[0].replace(" ", "")}` : event.kind === "album" ? `${event.title}: ${event.subtitle.split(" · ")[0]}` : event.title;
+
+  return `<button type="button" class="cal-chip cal-src-${escapeHtml(event.source)} cal-st-${escapeHtml(status)}" data-cal-open="${escapeHtml(event.id)}" title="${escapeHtml(`${event.title} · ${event.subtitle}`)}">
+    ${time ? `<span class="cal-chip-time">${escapeHtml(time)}</span>` : ""}<span class="cal-chip-text">${escapeHtml(label)}</span>${event.requestedBy?.length ? '<i class="fa-solid fa-user cal-chip-req" title="Requested"></i>' : ""}${mark}
+  </button>`;
+}
+
+function calKeelarrRow(events, tz) {
+  if (!events.length) return "";
+  return `<div class="cal-house">${events.map((event) => `<button type="button" class="cal-house-item" data-cal-open="${escapeHtml(event.id)}" title="${escapeHtml(`${event.title} · ${event.subtitle}`)}"><i class="fa-solid ${event.kind === "newsletter" ? "fa-envelope" : "fa-arrows-rotate"}"></i>${escapeHtml(calEventTime(event, tz))}</button>`).join("")}</div>`;
+}
+
+function calByDay(events) {
+  const map = new Map();
+  for (const event of events) {
+    const list = map.get(event.day) || [];
+    list.push(event);
+    map.set(event.day, list);
+  }
+  return map;
+}
+
+function renderCalendarMonth(cal, events) {
+  const tz = cal.data.tz;
+  const today = cal.data.today;
+  const range = calRange(cal);
+  const month = (cal.anchor || today).slice(0, 7);
+  const weekStart = cal.data.config.weekStart;
+  const byDay = calByDay(events);
+  const heads = Array.from({ length: 7 }, (_, index) => `<div class="cal-head">${CAL_WEEKDAYS[(index + weekStart) % 7]}</div>`).join("");
+  const cells = [];
+
+  for (let index = 0; index < 42; index += 1) {
+    const day = calAddDays(range.start, index);
+    const list = byDay.get(day) || [];
+    const media = list.filter((event) => event.source !== "keelarr");
+    const house = list.filter((event) => event.source === "keelarr");
+    const shown = media.slice(0, 3);
+    const classes = ["cal-cell", day.slice(0, 7) !== month ? "cal-out" : "", day === today ? "cal-today" : "", day < today ? "cal-past" : ""].filter(Boolean).join(" ");
+
+    cells.push(`<div class="${classes}" data-cal-day="${day}">
+      <button type="button" class="cal-daynum" data-cal-day="${day}" aria-label="${escapeHtml(calDayLabel(day, today, { long: true }))}">${Number(day.slice(8))}</button>
+      ${shown.map((event) => calChip(event, tz)).join("")}
+      ${media.length > shown.length ? `<button type="button" class="cal-more" data-cal-day="${day}">+${media.length - shown.length} more</button>` : ""}
+      <div class="cal-dots">${media.map((event) => `<i class="cal-dot cal-src-${escapeHtml(event.source)} cal-st-${escapeHtml(event.status)}"></i>`).join("")}</div>
+      ${calKeelarrRow(house, tz)}
+    </div>`);
+  }
+
+  return `<div class="cal-grid">${heads}${cells.join("")}</div>`;
+}
+
+function renderCalendarWeek(cal, events) {
+  const tz = cal.data.tz;
+  const today = cal.data.today;
+  const range = calRange(cal);
+  const byDay = calByDay(events);
+  const columns = [];
+
+  for (let index = 0; index < 7; index += 1) {
+    const day = calAddDays(range.start, index);
+    const list = byDay.get(day) || [];
+    columns.push(`<div class="cal-wcol ${day === today ? "cal-today" : ""}">
+      <div class="cal-whead">${escapeHtml(calDayLabel(day, today))}</div>
+      ${list.filter((event) => event.source !== "keelarr").map((event) => calChip(event, tz)).join("") || '<div class="cal-empty">Nothing</div>'}
+      ${calKeelarrRow(list.filter((event) => event.source === "keelarr"), tz)}
+    </div>`);
+  }
+
+  return `<div class="cal-week">${columns.join("")}</div>`;
+}
+
+function calPoster(event, size = "") {
+  return event.poster
+    ? `<img class="cal-poster ${size}" src="${escapeHtml(event.poster)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+    : `<div class="cal-poster cal-poster-blank cal-src-${escapeHtml(event.source)} ${size}"><span>${escapeHtml((event.title || "?").slice(0, 1))}</span></div>`;
+}
+
+function calStatusPill(event) {
+  const status = CAL_STATUS[event.status] || CAL_STATUS.upcoming;
+  return `<span class="cal-pill cal-pill-${status.tone}">${escapeHtml(event.source === "maintainerr" ? "Leaving" : status.label)}</span>`;
+}
+
+function renderCalendarAgenda(cal, events, { headings = true } = {}) {
+  const tz = cal.data.tz;
+  const today = cal.data.today;
+  const byDay = calByDay(events.filter((event) => event.kind !== "update" || event.day === today));
+  const days = [...byDay.keys()].sort();
+
+  if (!days.length) {
+    return '<div class="cal-empty-block">Nothing in the next four weeks with these filters.</div>';
+  }
+
+  return `<div class="cal-agenda">${days.map((day) => `
+    <div class="cal-aday">
+      ${headings ? `<div class="cal-aday-head ${day === today ? "cal-today-text" : ""}">${escapeHtml(calDayLabel(day, today, { long: true }))}</div>` : ""}
+      ${byDay.get(day).map((event) => `
+        <button type="button" class="cal-arow cal-src-${escapeHtml(event.source)}" data-cal-open="${escapeHtml(event.id)}">
+          ${event.source === "keelarr" ? `<div class="cal-poster cal-poster-blank cal-src-keelarr cal-poster-sm"><i class="fa-solid ${event.kind === "newsletter" ? "fa-envelope" : "fa-arrows-rotate"}"></i></div>` : calPoster(event, "cal-poster-sm")}
+          <span class="cal-arow-text">
+            <strong>${escapeHtml(event.title)}</strong>
+            <span>${escapeHtml([calEventTime(event, tz), event.subtitle, event.requestedBy?.length ? `Requested by ${event.requestedBy.join(", ")}` : null].filter(Boolean).join(" · "))}</span>
+          </span>
+          ${calStatusPill(event)}
+        </button>`).join("")}
+    </div>`).join("")}</div>`;
+}
+
+function calFindEvent(cal, id) {
+  return (cal.data?.events || []).find((event) => event.id === id) || null;
+}
+
+function calOpenUrl(event) {
+  if (!event.link) return null;
+  const service = state.services.find((item) => item.id === event.link.service);
+  const base = service ? resolveServiceOpenUrl(service) : null;
+  return base ? `${String(base).replace(/\/+$/, "")}${event.link.path}` : null;
+}
+
+function calWhen(event, tz) {
+  if (event.allDay) {
+    return new Date(`${event.day}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric", year: "numeric" });
+  }
+
+  if (event.wallClock) {
+    return `${new Date(`${event.day}T12:00:00Z`).toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" })}, ${calEventTime(event, tz).replace(/a$/, " AM").replace(/p$/, " PM")}`;
+  }
+
+  try {
+    return new Date(event.start).toLocaleString("en-US", { timeZone: tz, weekday: "long", month: "long", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+  } catch {
+    return event.start;
+  }
+}
+
+function renderCalendarModal() {
+  const cal = ui.calendar;
+
+  if (!cal || ui.view !== "calendar" || !cal.data) return "";
+
+  if (cal.dayOpen && !cal.selectedId) {
+    const list = calVisibleEvents(cal).filter((event) => event.day === cal.dayOpen);
+    return `
+      <div class="modal-backdrop" data-modal-backdrop="calendar">
+        <div class="path-picker-modal cal-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(calDayLabel(cal.dayOpen, cal.data.today, { long: true }))}">
+          <div class="path-picker-header">
+            <div class="path-picker-title">${escapeHtml(calDayLabel(cal.dayOpen, cal.data.today, { long: true }))}</div>
+            <button type="button" class="toast-dismiss" data-cal-close="true" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          ${list.length ? renderCalendarAgenda(cal, list, { headings: false }) : '<div class="cal-empty-block">Nothing on this day.</div>'}
+        </div>
+      </div>`;
+  }
+
+  const event = cal.selectedId ? calFindEvent(cal, cal.selectedId) : null;
+  if (!event) return "";
+
+  const tz = cal.data.tz;
+  const openUrl = calOpenUrl(event);
+  const appName = { sonarr: "Sonarr", radarr: "Radarr", lidarr: "Lidarr", maintainerr: "Maintainerr" }[event.link?.service] || "";
+  const rows = [
+    ["When", calWhen(event, tz)],
+    ["Status", `${(CAL_STATUS[event.status] || CAL_STATUS.upcoming).label}${event.monitored === false ? ", not monitored" : ""}`],
+    event.note ? ["Note", event.note] : null,
+    event.network ? [event.kind === "movie" ? "Studio" : "Network", event.network] : null,
+    event.requestedBy?.length ? ["Requested by", `${event.requestedBy.join(", ")}, in Seerr`] : null
+  ].filter(Boolean);
+  const canSearch = event.actions?.includes("search") && event.status !== "downloaded";
+  const canKeep = event.actions?.includes("keep");
+
+  return `
+    <div class="modal-backdrop" data-modal-backdrop="calendar">
+      <div class="path-picker-modal cal-modal" role="dialog" aria-modal="true" aria-label="${escapeHtml(event.title)}">
+        <div class="cal-card-top">
+          ${event.source === "keelarr" ? "" : calPoster(event, "cal-poster-lg")}
+          <div class="cal-card-head">
+            <div class="cal-card-src cal-src-${escapeHtml(event.source)}">${escapeHtml({ sonarr: "Sonarr", radarr: "Radarr", lidarr: "Lidarr", maintainerr: "Maintainerr", keelarr: "Keelarr" }[event.source])}</div>
+            <div class="path-picker-title">${escapeHtml(event.title)}</div>
+            <div class="path-picker-copy">${escapeHtml(event.subtitle)}</div>
+            ${calStatusPill(event)}
+          </div>
+          <button type="button" class="toast-dismiss cal-card-close" data-cal-close="true" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+        </div>
+        <dl class="cal-rows">${rows.map(([label, value]) => `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`).join("")}</dl>
+        ${event.episodes?.length ? `<ul class="cal-eplist">${event.episodes.map((item) => `<li><span>${escapeHtml(item.subtitle)}</span><span class="cal-st-text-${escapeHtml(item.status)}">${escapeHtml((CAL_STATUS[item.status] || CAL_STATUS.upcoming).label)}</span></li>`).join("")}</ul>` : ""}
+        ${event.overview ? `<p class="cal-overview">${escapeHtml(event.overview)}</p>` : ""}
+        ${canKeep && cal.confirmKeep ? `<div class="help-text help-text-warning">Keep ${escapeHtml(event.title)}? Maintainerr will exclude it from "${escapeHtml(event.subtitle.replace(/^Leaving · /, ""))}", so these rules will not remove it. You can undo that in Maintainerr.</div>` : ""}
+        <div class="path-picker-actions cal-actions">
+          ${openUrl ? `<a class="button-default" href="${escapeHtml(openUrl)}" target="_blank" rel="noreferrer noopener">Open in ${escapeHtml(appName)} <i class="fa-solid fa-arrow-up-right-from-square"></i></a>` : ""}
+          ${canSearch ? `<button type="button" class="button-default" data-cal-action="search" ${cal.acting ? "disabled" : ""}><i class="fa-solid fa-magnifying-glass"></i> Search now</button>` : ""}
+          ${canKeep ? `<button type="button" class="${cal.confirmKeep ? "button-success" : "button-default"}" data-cal-action="keep" ${cal.acting ? "disabled" : ""}><i class="fa-solid fa-shield-heart"></i> ${cal.confirmKeep ? "Yes, keep it" : "Keep"}</button>` : ""}
+        </div>
+      </div>
+    </div>`;
+}
+
+function calToggle(label, attr, checked, help = "") {
+  return `<label class="cal-set-row"><span><strong>${escapeHtml(label)}</strong>${help ? `<small>${escapeHtml(help)}</small>` : ""}</span><input type="checkbox" ${attr} ${checked ? "checked" : ""}></label>`;
+}
+
+function renderCalendarSettings(cal) {
+  const form = cal.form || cal.data.config;
+  const feedUrl = cal.data.feed?.path ? `${window.location.origin}${cal.data.feed.path}` : null;
+
+  return `
+    <div class="result-panel cal-settings">
+      <div class="cal-settings-cols">
+        <div>
+          <div class="result-panel-title">Sources</div>
+          ${CAL_SOURCES.map((source) => calToggle(source.noun, `data-cal-set="sources.${source.id}"`, form.sources[source.id], source.id === "maintainerr" ? "The day Maintainerr removes a title" : source.id === "keelarr" ? "Nightly app updates and newsletter sends" : `From ${source.label}`)).join("")}
+          <div class="result-panel-title" style="margin-top:12px;">Movie dates</div>
+          ${calToggle("Digital release", 'data-cal-set="radarrReleases.digital"', form.radarrReleases.digital)}
+          ${calToggle("Physical release", 'data-cal-set="radarrReleases.physical"', form.radarrReleases.physical)}
+          ${calToggle("In cinemas", 'data-cal-set="radarrReleases.cinema"', form.radarrReleases.cinema, "Films nobody can watch at home yet")}
+        </div>
+        <div>
+          <div class="result-panel-title">Display</div>
+          <label class="cal-set-row"><span><strong>Opens on</strong><small>Phones open on Agenda</small></span>
+            <select class="text-input cal-select" data-cal-set="defaultView">${["month", "week", "agenda"].map((view) => `<option value="${view}" ${form.defaultView === view ? "selected" : ""}>${view[0].toUpperCase()}${view.slice(1)}</option>`).join("")}</select></label>
+          <label class="cal-set-row"><span><strong>Week starts on</strong></span>
+            <select class="text-input cal-select" data-cal-set="weekStart"><option value="0" ${form.weekStart === 0 ? "selected" : ""}>Sunday</option><option value="1" ${form.weekStart === 1 ? "selected" : ""}>Monday</option></select></label>
+          ${calToggle("Show unmonitored titles", 'data-cal-set="showUnmonitored"', form.showUnmonitored)}
+          ${calToggle("Fold a season drop into one line", 'data-cal-set="foldSeasonDrops"', form.foldSeasonDrops, "Three or more episodes of a show on one day")}
+          <div class="result-panel-title" style="margin-top:12px;">Subscribe</div>
+          ${calToggle("Calendar feed (.ics)", 'data-cal-set="feedEnabled"', form.feedEnabled, "A secret link for Google, Apple or Outlook calendars. Titles and dates only.")}
+          ${feedUrl ? `
+            <div class="cal-feed">
+              <input class="text-input" readonly value="${escapeHtml(feedUrl)}" data-cal-feed-url aria-label="Calendar feed link">
+              <div class="action-row">
+                <button type="button" class="button-default" data-cal-copy-feed><i class="fa-regular fa-copy"></i> Copy</button>
+                <button type="button" class="button-default" data-cal-rotate-feed><i class="fa-solid fa-rotate"></i> New link</button>
+              </div>
+              <div class="help-text">Anyone with this link can read titles and dates. New link stops the old one working.</div>
+            </div>` : form.feedEnabled && !cal.data.config.feedEnabled ? '<div class="help-text">Save to get the link.</div>' : ""}
+        </div>
+      </div>
+      <div class="action-row" style="justify-content:flex-end;">
+        <button type="button" class="button-default" data-cal-settings-close>Cancel</button>
+        <button type="button" class="button-success" data-cal-save>Save</button>
+      </div>
+    </div>`;
+}
+
+function renderCalendarView() {
+  const cal = calendarUi();
+  const range = calRange(cal);
+  const key = `${range.start}|${range.end}`;
+
+  if (!cal.loading && !cal.error && cal.rangeKey !== key) {
+    cal.loading = true;
+    queueMicrotask(() => loadCalendar());
+  }
+
+  if (!cal.data) {
+    if (cal.error) {
+      return `<div data-screen-label="Calendar"><div class="help-text help-text-warning">${escapeHtml(cal.error)}</div><div class="action-row"><button type="button" class="button-default" data-cal-nav="retry">Try again</button></div></div>`;
+    }
+    return '<div data-screen-label="Calendar"><div class="manage-intro"><i class="fa-solid fa-spinner fa-spin"></i> Reading your apps\' calendars.</div></div>';
+  }
+
+  const view = calCurrentView(cal);
+  const events = calVisibleEvents(cal);
+  const failing = (cal.data.sources || []).filter((source) => !source.ok || source.error);
+  const present = new Set((cal.data.sources || []).map((source) => source.id));
+  const body = view === "month" ? renderCalendarMonth(cal, events) : view === "week" ? renderCalendarWeek(cal, events) : renderCalendarAgenda(cal, events);
+
+  return `
+    <div data-screen-label="Calendar" class="cal-shell ${cal.loading ? "cal-loading" : ""}">
+      <div class="cal-bar">
+        <div class="cal-nav">
+          <button type="button" class="button-default cal-icon" data-cal-nav="prev" aria-label="Earlier"><i class="fa-solid fa-chevron-left"></i></button>
+          <button type="button" class="button-default" data-cal-nav="today">Today</button>
+          <button type="button" class="button-default cal-icon" data-cal-nav="next" aria-label="Later"><i class="fa-solid fa-chevron-right"></i></button>
+          <h2 class="cal-title">${escapeHtml(calTitleFor(cal))}</h2>
+          ${cal.loading ? '<i class="fa-solid fa-spinner fa-spin cal-spin"></i>' : ""}
+        </div>
+        <div class="cal-nav">
+          <div class="cal-seg" role="group" aria-label="View">
+            ${["month", "week", "agenda"].map((item) => `<button type="button" class="${item === view ? "cal-seg-on" : ""}" data-cal-view="${item}">${item[0].toUpperCase()}${item.slice(1)}</button>`).join("")}
+          </div>
+          <button type="button" class="button-default cal-icon" data-cal-nav="refresh" title="Read the apps again" aria-label="Refresh"><i class="fa-solid fa-rotate"></i></button>
+          <button type="button" class="button-default cal-icon" data-cal-settings title="Calendar settings" aria-label="Calendar settings"><i class="fa-solid fa-gear"></i></button>
+        </div>
+      </div>
+      <div class="cal-filters">
+        ${CAL_SOURCES.filter((source) => present.has(source.id)).map((source) => `<button type="button" class="cal-filter ${cal.hidden.has(source.id) ? "cal-filter-off" : ""}" data-cal-filter="${source.id}" aria-pressed="${cal.hidden.has(source.id) ? "false" : "true"}"><i class="cal-dot cal-src-${source.id}"></i>${escapeHtml(source.label)}</button>`).join("")}
+        ${present.has("seerr") ? `<button type="button" class="cal-filter ${cal.requestedOnly ? "" : "cal-filter-off"}" data-cal-requested aria-pressed="${cal.requestedOnly}"><i class="fa-solid fa-user"></i>Requested only</button>` : ""}
+      </div>
+      ${failing.map((source) => `<div class="help-text help-text-warning cal-warn">${escapeHtml(source.error || `${source.name} did not answer.`)}${source.ok ? "" : ` ${escapeHtml(source.id === "seerr" ? "Requests are not marked." : "Its dates are missing from this view.")}`}</div>`).join("")}
+      ${cal.settingsOpen ? renderCalendarSettings(cal) : ""}
+      ${body}
+      <div class="cal-legend">
+        <span><i class="cal-key cal-st-downloaded"></i>Downloaded</span>
+        <span><i class="cal-key cal-st-upcoming"></i>Upcoming</span>
+        <span><i class="cal-key cal-st-missing"></i>Released, not downloaded</span>
+        <span><i class="fa-solid fa-user"></i> Someone requested it</span>
+        <span>Times in ${escapeHtml(cal.data.tz)}</span>
+      </div>
+    </div>`;
+}
+
+function calSetForm(path, value) {
+  const cal = calendarUi();
+  const [head, tail] = path.split(".");
+  if (tail) cal.form = { ...cal.form, [head]: { ...cal.form[head], [tail]: value } };
+  else cal.form = { ...cal.form, [head]: value };
+}
+
+function calRemember(view) {
+  try {
+    window.localStorage.setItem("keelarr.calendar.view", view);
+  } catch {
+    // A private window: the view just isn't remembered.
+  }
+}
+
+async function runCalendarAction(kind) {
+  const cal = calendarUi();
+  const event = calFindEvent(cal, cal.selectedId);
+  if (!event) return;
+
+  if (kind === "keep" && !cal.confirmKeep) {
+    cal.confirmKeep = true;
+    render();
+    return;
+  }
+
+  const label = event.kind === "episode" ? `${event.title} ${event.subtitle.split(" · ")[0]}` : event.title;
+  const body = kind === "keep"
+    ? { action: "keep", collectionId: event.ids.collectionId, mediaServerId: event.ids.mediaServerId, label }
+    : { action: "search", source: event.source, episodeIds: event.episodeIds, movieIds: event.movieIds, albumIds: event.albumIds, label };
+
+  cal.acting = true;
+  render();
+
+  try {
+    const result = await request("/api/calendar/actions", { method: "POST", body: JSON.stringify(body) });
+    cal.selectedId = null;
+    cal.confirmKeep = false;
+    showToast(result.message, "success");
+    if (kind === "keep") await loadCalendar({ refresh: true });
+  } finally {
+    cal.acting = false;
+    render();
+  }
+}
+
+appNode.addEventListener("click", (event) => {
+  if (ui.view !== "calendar") return;
+  const cal = calendarUi();
+  const target = event.target;
+
+  if (target.dataset?.modalBackdrop === "calendar" || target.closest("[data-cal-close]")) {
+    if (cal.selectedId && cal.dayOpen) cal.selectedId = null;
+    else {
+      cal.selectedId = null;
+      cal.dayOpen = null;
+    }
+    cal.confirmKeep = false;
+    render();
+    return;
+  }
+
+  const open = target.closest("[data-cal-open]");
+  if (open) {
+    cal.selectedId = open.dataset.calOpen;
+    cal.confirmKeep = false;
+    render();
+    return;
+  }
+
+  const day = target.closest("[data-cal-day]");
+  if (day) {
+    cal.dayOpen = day.dataset.calDay;
+    cal.selectedId = null;
+    render();
+    return;
+  }
+
+  const nav = target.closest("[data-cal-nav]");
+  if (nav) {
+    const action = nav.dataset.calNav;
+    const view = calCurrentView(cal);
+    const anchor = cal.anchor || cal.data?.today;
+
+    if (action === "refresh") {
+      loadCalendar({ refresh: true }).catch(showError);
+      return;
+    }
+
+    if (action === "retry") {
+      cal.error = null;
+      loadCalendar().catch(showError);
+      return;
+    }
+
+    if (action === "today") cal.anchor = cal.data?.today || null;
+    else if (anchor) {
+      const step = action === "next" ? 1 : -1;
+      if (view === "month") {
+        const date = new Date(`${anchor.slice(0, 7)}-01T12:00:00Z`);
+        date.setUTCMonth(date.getUTCMonth() + step);
+        cal.anchor = date.toISOString().slice(0, 10);
+      } else {
+        cal.anchor = calAddDays(anchor, step * (view === "week" ? 7 : 28));
+      }
+    }
+
+    render();
+    return;
+  }
+
+  const viewButton = target.closest("[data-cal-view]");
+  if (viewButton) {
+    cal.view = viewButton.dataset.calView;
+    calRemember(cal.view);
+    render();
+    return;
+  }
+
+  const filter = target.closest("[data-cal-filter]");
+  if (filter) {
+    const id = filter.dataset.calFilter;
+    if (cal.hidden.has(id)) cal.hidden.delete(id);
+    else cal.hidden.add(id);
+    render();
+    return;
+  }
+
+  if (target.closest("[data-cal-requested]")) {
+    cal.requestedOnly = !cal.requestedOnly;
+    render();
+    return;
+  }
+
+  if (target.closest("[data-cal-settings]")) {
+    cal.settingsOpen = !cal.settingsOpen;
+    cal.form = structuredClone(cal.data?.config || cal.form);
+    render();
+    return;
+  }
+
+  if (target.closest("[data-cal-settings-close]")) {
+    cal.settingsOpen = false;
+    cal.form = structuredClone(cal.data?.config || cal.form);
+    render();
+    return;
+  }
+
+  if (target.closest("[data-cal-save]")) {
+    const hadFeed = Boolean(cal.data?.feed?.path);
+    runBusy("Saving the calendar settings", async () => {
+      const result = await request("/api/calendar", { method: "POST", body: JSON.stringify({ config: cal.form }) });
+      cal.data = { ...cal.data, config: result.config, feed: result.feed };
+      cal.form = structuredClone(result.config);
+      // Left open when the feed was just turned on, so its link is in view.
+      cal.settingsOpen = Boolean(result.feed?.path) && !hadFeed;
+      cal.view = cal.view && cal.view !== result.config.defaultView ? cal.view : null;
+      cal.rangeKey = null;
+      showToast(result.feed?.path ? "Saved. Your feed link is below." : "Calendar settings saved.", "success");
+    }).catch(showError);
+    return;
+  }
+
+  if (target.closest("[data-cal-rotate-feed]")) {
+    runBusy("Making a new feed link", async () => {
+      const result = await request("/api/calendar/feed/rotate", { method: "POST", body: "{}" });
+      cal.data = { ...cal.data, feed: result.feed };
+      showToast("New link made. The old one no longer works.", "success");
+    }).catch(showError);
+    return;
+  }
+
+  if (target.closest("[data-cal-copy-feed]")) {
+    const url = cal.data?.feed?.path ? `${window.location.origin}${cal.data.feed.path}` : "";
+    navigator.clipboard?.writeText(url)
+      .then(() => showToast("Feed link copied.", "success"))
+      .catch(() => {
+        appNode.querySelector("[data-cal-feed-url]")?.select();
+        showToast("Select the link and copy it.", "info");
+      });
+    return;
+  }
+
+  const action = target.closest("[data-cal-action]");
+  if (action) {
+    runCalendarAction(action.dataset.calAction).catch(showError);
+  }
+});
+
+appNode.addEventListener("change", (event) => {
+  if (ui.view !== "calendar" || !ui.calendar?.form) return;
+  const target = event.target;
+  const path = target.dataset?.calSet;
+  if (!path) return;
+
+  const value = target.type === "checkbox" ? target.checked : path === "weekStart" ? Number(target.value) : target.value;
+  calSetForm(path, value);
+  render();
+});
+
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && ui.view === "calendar" && (ui.calendar?.selectedId || ui.calendar?.dayOpen)) {
+    ui.calendar.selectedId = null;
+    ui.calendar.dayOpen = null;
+    ui.calendar.confirmKeep = false;
+    render();
+  }
+});
 
 bootstrap();

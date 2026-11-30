@@ -39,3 +39,7 @@ export const logPath = process.env.KEELARR_LOG_PATH
 export const newsletterConfigPath = path.join(dataDir, "newsletter.json");
 export const newsletterStatePath = path.join(dataDir, "newsletter-state.json");
 export const newsletterSecretsPath = path.join(dataDir, "newsletter-secrets.json");
+// The calendar's settings, and the secret in its subscribable feed's link.
+// Apart from settings.json for the same reasons as the newsletter's files.
+export const calendarConfigPath = path.join(dataDir, "calendar.json");
+export const calendarSecretsPath = path.join(dataDir, "calendar-secrets.json");

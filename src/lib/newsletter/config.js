@@ -6,7 +6,7 @@ import { formatClockTime, parseClockTime } from "../clock.js";
  * Off, and addressed to nobody, until the operator says otherwise. A feature
  * that emails other people must not do so because someone upgraded Keelarr.
  */
-export const SECTION_IDS = Object.freeze(["hero", "newMovies", "newTv", "continueWatching", "leavingSoon", "stats"]);
+export const SECTION_IDS = Object.freeze(["hero", "newMovies", "newTv", "continueWatching", "comingUp", "leavingSoon", "stats"]);
 export const CADENCES = Object.freeze(["weekly", "biweekly", "monthly"]);
 export const SMTP_SECURITY = Object.freeze(["starttls", "tls", "none"]);
 
@@ -150,6 +150,7 @@ export const SECTION_LABELS = Object.freeze({
   newMovies: "New movies",
   newTv: "New on TV",
   continueWatching: "Continue watching",
+  comingUp: "Coming up",
   leavingSoon: "Leaving soon",
   stats: "Your watching stats"
 });

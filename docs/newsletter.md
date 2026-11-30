@@ -9,6 +9,9 @@ choose. It is addressed to them and is about them:
   come first. Quality upgrades are left out.
 - **Continue watching.** What they started in the last 60 days and did not
   finish, and the next episode of shows where one is waiting.
+- **Coming up.** The next seven days from the [calendar](calendar.md): new
+  episodes of shows they watch, and movies they asked for once they can be
+  watched at home.
 - **Leaving soon.** What Maintainerr will remove in the next 14 days (you can
   change the window). Things they started come first, then things they asked
   for. Movies they have finished are left out. A title leaving that they never

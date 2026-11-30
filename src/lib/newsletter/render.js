@@ -211,6 +211,12 @@ export function renderNewsletterHtml(model, { unsubscribeUrl = null, preferences
     rows.push(grid(model.continueWatching.items, 3, (item) => renderContinue(item, accent)));
   }
 
+  if (model.comingUp) {
+    rows.push(sectionTitle("Coming up this week", "New episodes of what you watch, and what you asked for"));
+    rows.push(grid(model.comingUp.items, 4, (item) => poster(item, accent)));
+    rows.push(moreLine(model.comingUp.more, "title", null));
+  }
+
   if (model.leavingSoon) {
     rows.push(sectionTitle("Leaving soon", "Watch these before they're removed from the server"));
     rows.push(grid(model.leavingSoon.items, 4, (item) => poster(item, accent)));
@@ -281,6 +287,7 @@ export function renderNewsletterText(model, { unsubscribeUrl = null, preferences
   list("New movies", model.newMovies);
   list("New on TV", model.newTv);
   list("Continue watching", model.continueWatching);
+  list("Coming up this week", model.comingUp);
   list("Leaving soon", model.leavingSoon);
 
   if (model.stats) {

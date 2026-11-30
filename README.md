@@ -57,6 +57,11 @@ It runs as one container, reads your Docker socket, and gives you:
   should manage and each one says whether that means installing it or adopting a
   container already on the host — and which combinations will not work, before
   any of them is written.
+- **One calendar for the stack.** Episodes from Sonarr, movie releases from
+  Radarr, albums from Lidarr, what Maintainerr is about to remove, and Keelarr's
+  own update and newsletter times, in one month, week or agenda view. Search
+  for something missing, or keep something from being removed, from the event
+  itself, and subscribe from your phone. See [docs/calendar.md](docs/calendar.md).
 - **A newsletter written to each viewer.** Every Plex viewer you choose gets
   their own email: what arrived since their last one, what they left
   half-watched, what is leaving soon, and their own watch time. Viewers choose
