@@ -2982,3 +2982,28 @@ a.header-icon {
     width: 72px;
   }
 }
+
+/* A folded Maintainerr day: every title leaving, each with its own Keep. */
+.cal-items {
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+.cal-items li {
+  align-items: center;
+}
+
+.cal-items li[hidden] {
+  display: none;
+}
+
+.cal-item-keep {
+  padding: 2px 10px;
+  font-size: 12px;
+  flex: none;
+}
+
+.cal-items-filter {
+  width: 100%;
+  margin: 4px 0 8px;
+}

@@ -78,13 +78,14 @@ export function renderIcs(events, { tz = "UTC", name = "Keelarr", now = Date.now
         : event.kind === "album"
           ? `${event.title}: ${event.subtitle}`
           : event.kind === "leaving"
-            ? `${event.title} leaves`
+            ? event.items ? `${event.title}: ${event.subtitle}` : `${event.title} leaves`
             : event.title;
     const description = [
       event.subtitle,
       event.note,
       `Status: ${STATUS_WORDS[event.status] || event.status}`,
-      event.requestedBy?.length ? `Requested by ${event.requestedBy.join(", ")}` : null
+      event.requestedBy?.length ? `Requested by ${event.requestedBy.join(", ")}` : null,
+      event.items?.length ? `${event.items.slice(0, 40).map((item) => item.title).join(", ")}${event.items.length > 40 ? `, and ${event.items.length - 40} more` : ""}` : null
     ].filter(Boolean).join("\n");
 
     lines.push("BEGIN:VEVENT");

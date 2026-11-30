@@ -12,6 +12,7 @@ import { readNewsletterConfig, readNewsletterState } from "../newsletter/store.j
 import { normalizeCalendarConfig } from "../calendar/config.js";
 import {
   dayKeyIn,
+  foldLeaving,
   foldSeasonDrops,
   indexRequesters,
   isDayKey,
@@ -258,7 +259,8 @@ export class CalendarService {
         if (!apps.maintainerr) return report("maintainerr", false, problems.maintainerr);
         const list = await this.gatherLeaving(apps, { now, tz, range });
         if (!list.ok) return report("maintainerr", false, list.error);
-        events.push(...list.events);
+        const leaving = config.foldSeasonDrops ? foldLeaving(list.events) : list.events;
+        events.push(...leaving);
         report("maintainerr", true, list.error, list.events.length);
       })());
     }
