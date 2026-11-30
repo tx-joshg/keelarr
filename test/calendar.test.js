@@ -510,6 +510,10 @@ test("monthly newsletter sends land on the first chosen weekday, not every 28 da
 
   const events = keelarrScheduleEvents({ settings: { tz: TZ }, newsletter, range: { start: "2026-11-30", end: "2027-01-31" }, now: NOW, newsletterAts: sends });
   assert.deepEqual(events.map((event) => event.day), ["2026-12-06", "2027-01-03"]);
+
+  // A weekly newsletter over the longest feed horizon is not cut short.
+  const weekly = upcomingNewsletterSends({ now: NOW, newsletter: { ...newsletter, cadence: "weekly" }, tz: TZ, state: {}, end: "2027-11-30" });
+  assert.equal(weekly.length, 52);
 });
 
 test("a folded Maintainerr day keeps who asked for each title and which ones are partial", () => {

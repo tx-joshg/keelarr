@@ -73,7 +73,7 @@ function positiveIds(value) {
  * The newsletter's sends up to a day, from the scheduler's own rules, so a
  * monthly cadence lands on the first chosen weekday rather than every 28 days.
  */
-export function upcomingNewsletterSends({ now, newsletter, tz, state, end, limit = 40 }) {
+export function upcomingNewsletterSends({ now, newsletter, tz, state, end, limit = 120 }) {
   const sends = [];
   let at = now;
   let assumed = state || {};

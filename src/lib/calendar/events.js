@@ -491,7 +491,7 @@ export function keelarrScheduleEvents({ settings = {}, newsletter = null, range,
     let at = listed ? listed[0] : Date.parse(nextNewsletterAt);
     let guard = 0;
 
-    while (Number.isFinite(at) && guard < 60) {
+    while (Number.isFinite(at) && guard < 120) {
       const day = dayKeyIn(tz, at);
       if (day > range.end) break;
 
