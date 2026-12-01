@@ -6142,6 +6142,9 @@ async function loadCalendar({ refresh = false } = {}) {
     const data = await request(`/api/calendar?${params}`);
     cal.data = data;
     cal.rangeKey = key;
+    // A saved answer came back at once while Keelarr reads the apps again;
+    // pick up the new one quietly when it is ready.
+    if (data.stale) calQuietRefresh(key);
     if (!cal.anchor) cal.anchor = data.today;
     if (!cal.form) cal.form = structuredClone(data.config);
     // The first answer may change the default view, and so the range.
@@ -6156,6 +6159,24 @@ async function loadCalendar({ refresh = false } = {}) {
     cal.loading = false;
     render();
   }
+}
+
+function calQuietRefresh(key, delayMs = 10_000) {
+  setTimeout(async () => {
+    const cal = calendarUi();
+    if (ui.view !== "calendar" || cal.rangeKey !== key || cal.loading) return;
+    const [start, end] = key.split("|");
+    try {
+      const data = await request(`/api/calendar?${new URLSearchParams({ start, end })}`);
+      if (cal.rangeKey !== key) return;
+      cal.data = data;
+      if (data.stale) return calQuietRefresh(key, 20_000);
+      // Leave an open card alone; the grid catches up on its next render.
+      if (!cal.selectedId && !cal.dayOpen && !cal.settingsOpen) render();
+    } catch {
+      // The page already shows the saved answer; the next visit reads again.
+    }
+  }, delayMs);
 }
 
 function calVisibleEvents(cal) {

@@ -70,3 +70,11 @@ if (typeof keelarrApp.initialize === "function") {
     });
   }
 }
+
+// Read the calendar once the controller is ready, so the first visit to the
+// Calendar page is answered from memory instead of waiting on every app.
+if (typeof keelarrApp.describeCalendar === "function") {
+  keelarrApp.describeCalendar({}).catch((error) => {
+    logger.warn("calendar.warm_failed", { message: error.message });
+  });
+}

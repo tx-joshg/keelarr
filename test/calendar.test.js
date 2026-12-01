@@ -545,3 +545,65 @@ test("Coming up counts days in the controller's time zone", async () => {
   assert.deepEqual(events.map((event) => event.day), ["2026-11-30"]);
   assert.deepEqual(warnings, []);
 });
+
+/* ------------------------------------------------------------------ speed */
+
+test("an old answer comes back at once, marked stale, while a fresh one is read behind it", async () => {
+  const { service, calls } = stubService();
+  let clock = NOW;
+  service.now = () => clock;
+  const sonarrReads = () => calls.filter((call) => call[0] === "sonarr").length;
+
+  await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  assert.equal(sonarrReads(), 1);
+
+  clock += 10 * 60 * 1000;
+  const stale = await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  assert.equal(stale.stale, true);
+  assert.equal(stale.events.length > 0, true);
+
+  // The background read lands; the next answer is fresh and was not read twice.
+  await Promise.all([...service.refreshing.values()]);
+  assert.equal(sonarrReads(), 2);
+  const fresh = await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  assert.equal(fresh.stale, undefined);
+  assert.equal(sonarrReads(), 2);
+
+  // Very old answers are not served; the page waits for a real one.
+  clock += 7 * 60 * 60 * 1000;
+  const late = await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  assert.equal(late.stale, undefined);
+  assert.equal(sonarrReads(), 3);
+});
+
+test("Maintainerr is read once for every month, its collections at once, and again after a Keep", async () => {
+  const { service } = stubService();
+  const reads = { collections: 0, media: [] };
+  let inFlight = 0;
+  let maxInFlight = 0;
+  service.maintainerr = {
+    collections: async () => (reads.collections += 1, { ok: true, data: [
+      { id: 1, title: "A", type: "movie", arrAction: 0, deleteAfterDays: 10 },
+      { id: 2, title: "B", type: "movie", arrAction: 0, deleteAfterDays: 10 }
+    ] }),
+    media: async (_base, id) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      inFlight -= 1;
+      reads.media.push(id);
+      return { ok: true, data: [] };
+    }
+  };
+
+  await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  await service.describe({ start: "2026-12-06", end: "2026-12-12" });
+  await service.feed("t".repeat(32));
+  assert.equal(reads.collections, 1);
+  assert.deepEqual(reads.media.sort(), [1, 2]);
+  assert.equal(maxInFlight, 2);
+
+  await service.runAction({ action: "keep", collectionId: 1, mediaServerId: "500", label: "X" });
+  await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  assert.equal(reads.collections, 2);
+});
