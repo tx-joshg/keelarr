@@ -170,7 +170,9 @@ export class CalendarService {
   /** Where each wanted app answers from the controller's side, and its key. */
   /** connect(), remembered briefly per set of apps and stack layout. */
   async connectCached(settings, ids, { force = false } = {}) {
-    const key = JSON.stringify([ids, settings.selectedServiceIds, settings.services]);
+    // Keyed on all of the settings: the runtime, namespace, host address and
+    // anything else that decides where the apps are changes the answer.
+    const key = JSON.stringify([ids, settings]);
     const cached = this.connectCache.get(key);
     if (!force && cached && this.now() - cached.at < CONNECT_CACHE_MS) return cached.promise;
 
