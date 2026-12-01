@@ -6166,7 +6166,13 @@ async function loadCalendar({ refresh = false } = {}) {
 function calQuietRefresh(key, delayMs = 10_000) {
   setTimeout(async () => {
     const cal = calendarUi();
-    if (ui.view !== "calendar" || cal.rangeKey !== key || cal.loading) return;
+    // Left the page: forget the range, so coming back reads it again (the
+    // server answers from memory by then) instead of keeping old events.
+    if (ui.view !== "calendar") {
+      if (cal.rangeKey === key) cal.rangeKey = null;
+      return;
+    }
+    if (cal.rangeKey !== key || cal.loading) return;
     const [start, end] = key.split("|");
     const seq = cal.loadSeq;
     try {
