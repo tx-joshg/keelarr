@@ -6163,7 +6163,7 @@ async function loadCalendar({ refresh = false } = {}) {
   }
 }
 
-function calQuietRefresh(key, delayMs = 10_000) {
+function calQuietRefresh(key, delayMs = 10_000, tries = 0) {
   setTimeout(async () => {
     const cal = calendarUi();
     // Left the page: forget the range, so coming back reads it again (the
@@ -6173,17 +6173,25 @@ function calQuietRefresh(key, delayMs = 10_000) {
       return;
     }
     if (cal.rangeKey !== key || cal.loading) return;
+    // A card, day or settings panel is open: its events must stay as they
+    // are, or its buttons would point at entries that no longer exist.
+    if (cal.selectedId || cal.dayOpen || cal.settingsOpen) return calQuietRefresh(key, 10_000, tries);
     const [start, end] = key.split("|");
     const seq = cal.loadSeq;
     try {
       const data = await request(`/api/calendar?${new URLSearchParams({ start, end })}`);
       if (cal.rangeKey !== key || cal.loadSeq !== seq || cal.loading) return;
+      if (cal.selectedId || cal.dayOpen || cal.settingsOpen) return calQuietRefresh(key, 10_000, tries);
       cal.data = data;
-      if (data.stale) return calQuietRefresh(key, 20_000);
-      // Leave an open card alone; the grid catches up on its next render.
-      if (!cal.selectedId && !cal.dayOpen && !cal.settingsOpen) render();
+      render();
+      if (data.stale) {
+        if (tries < 6) calQuietRefresh(key, 20_000, tries + 1);
+        else cal.rangeKey = null;
+      }
     } catch {
-      // The page already shows the saved answer; the next visit reads again.
+      // Try again a few times; after that the next visit reads it afresh.
+      if (tries < 3) calQuietRefresh(key, 20_000, tries + 1);
+      else if (cal.rangeKey === key) cal.rangeKey = null;
     }
   }, delayMs);
 }
