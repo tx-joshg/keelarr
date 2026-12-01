@@ -6133,6 +6133,8 @@ async function loadCalendar({ refresh = false } = {}) {
   const cal = calendarUi();
   const range = calRange(cal);
   const key = `${range.start}|${range.end}`;
+  // Any quiet refresh still in flight is now out of date.
+  cal.loadSeq = (cal.loadSeq || 0) + 1;
   cal.loading = true;
   cal.error = null;
   render();
@@ -6166,9 +6168,10 @@ function calQuietRefresh(key, delayMs = 10_000) {
     const cal = calendarUi();
     if (ui.view !== "calendar" || cal.rangeKey !== key || cal.loading) return;
     const [start, end] = key.split("|");
+    const seq = cal.loadSeq;
     try {
       const data = await request(`/api/calendar?${new URLSearchParams({ start, end })}`);
-      if (cal.rangeKey !== key) return;
+      if (cal.rangeKey !== key || cal.loadSeq !== seq || cal.loading) return;
       cal.data = data;
       if (data.stale) return calQuietRefresh(key, 20_000);
       // Leave an open card alone; the grid catches up on its next render.
