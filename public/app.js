@@ -6133,6 +6133,8 @@ async function loadCalendar({ refresh = false } = {}) {
   const cal = calendarUi();
   const range = calRange(cal);
   const key = `${range.start}|${range.end}`;
+  // Any quiet refresh still in flight is now out of date.
+  cal.loadSeq = (cal.loadSeq || 0) + 1;
   cal.loading = true;
   cal.error = null;
   render();
@@ -6142,6 +6144,9 @@ async function loadCalendar({ refresh = false } = {}) {
     const data = await request(`/api/calendar?${params}`);
     cal.data = data;
     cal.rangeKey = key;
+    // A saved answer came back at once while Keelarr reads the apps again;
+    // pick up the new one quietly when it is ready.
+    if (data.stale) calQuietRefresh(key);
     if (!cal.anchor) cal.anchor = data.today;
     if (!cal.form) cal.form = structuredClone(data.config);
     // The first answer may change the default view, and so the range.
@@ -6156,6 +6161,39 @@ async function loadCalendar({ refresh = false } = {}) {
     cal.loading = false;
     render();
   }
+}
+
+function calQuietRefresh(key, delayMs = 10_000, tries = 0) {
+  setTimeout(async () => {
+    const cal = calendarUi();
+    // Left the page: forget the range, so coming back reads it again (the
+    // server answers from memory by then) instead of keeping old events.
+    if (ui.view !== "calendar") {
+      if (cal.rangeKey === key) cal.rangeKey = null;
+      return;
+    }
+    if (cal.rangeKey !== key || cal.loading) return;
+    // A card, day or settings panel is open: its events must stay as they
+    // are, or its buttons would point at entries that no longer exist.
+    if (cal.selectedId || cal.dayOpen || cal.settingsOpen) return calQuietRefresh(key, 10_000, tries);
+    const [start, end] = key.split("|");
+    const seq = cal.loadSeq;
+    try {
+      const data = await request(`/api/calendar?${new URLSearchParams({ start, end })}`);
+      if (cal.rangeKey !== key || cal.loadSeq !== seq || cal.loading) return;
+      if (cal.selectedId || cal.dayOpen || cal.settingsOpen) return calQuietRefresh(key, 10_000, tries);
+      cal.data = data;
+      render();
+      if (data.stale) {
+        if (tries < 6) calQuietRefresh(key, 20_000, tries + 1);
+        else cal.rangeKey = null;
+      }
+    } catch {
+      // Try again a few times; after that the next visit reads it afresh.
+      if (tries < 3) calQuietRefresh(key, 20_000, tries + 1);
+      else if (cal.rangeKey === key) cal.rangeKey = null;
+    }
+  }, delayMs);
 }
 
 function calVisibleEvents(cal) {

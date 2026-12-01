@@ -39,6 +39,11 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const CACHE_MS = 5 * 60 * 1000;
+// Past this, a cached answer is served while a fresh one is read behind it.
+const STALE_MS = 6 * 60 * 60 * 1000;
+// Maintainerr's queue and the libraries that name it change slowly and are the
+// heaviest reads, so they are kept longer than the calendars.
+const LEAVING_CACHE_MS = 30 * 60 * 1000;
 const MAX_RANGE_DAYS = 120;
 
 const SOURCE_NAMES = { sonarr: "Sonarr", radarr: "Radarr", lidarr: "Lidarr", maintainerr: "Maintainerr", seerr: "Seerr", keelarr: "Keelarr" };
@@ -136,10 +141,22 @@ export class CalendarService {
     this.maintainerrActions = maintainerrActionApiImpl;
     this.now = nowImpl;
     this.cache = new Map();
+    this.refreshing = new Map();
+    this.leavingCache = null;
+    this.leavingGeneration = 0;
+    this.cacheGeneration = 0;
+    this.readSeq = 0;
+    this.latestRead = new Map();
   }
 
   clearCache() {
     this.cache.clear();
+    this.leavingCache = null;
+    // A read already under way began before this; it must not refill the cache.
+    this.leavingGeneration += 1;
+    this.cacheGeneration += 1;
+    // Reads under way began before this; later callers must not join them.
+    this.refreshing.clear();
   }
 
   /* -------------------------------------------------------------- connect */
@@ -227,10 +244,48 @@ export class CalendarService {
     const cacheKey = JSON.stringify([range, config.sources, config.radarrReleases, config.showUnmonitored, config.foldSeasonDrops, tz]);
     const cached = this.cache.get(cacheKey);
 
-    if (!force && cached && this.now() - cached.at < CACHE_MS) {
-      return cached.result;
+    if (!force && cached) {
+      const age = this.now() - cached.at;
+      if (age < CACHE_MS) return cached.result;
+
+      // Older: answer now with what we have and read again behind it, so the
+      // page never waits on a slow app it has already seen.
+      if (age < STALE_MS) {
+        this.refreshInBackground(cacheKey, range, { config, settings });
+        return { ...cached.result, stale: true };
+      }
     }
 
+    return this.readFresh(cacheKey, range, { config, settings, force });
+  }
+
+  /** One read per key at a time; a second caller waits on the first. */
+  readFresh(cacheKey, range, { config, settings, force = false }) {
+    const running = this.refreshing.get(cacheKey);
+    // A Refresh asks the apps again even if a read is already under way.
+    if (running && !force) return running;
+
+    const promise = this.read(cacheKey, range, { config, settings, force }).finally(() => {
+      if (this.refreshing.get(cacheKey) === promise) this.refreshing.delete(cacheKey);
+    });
+    this.refreshing.set(cacheKey, promise);
+    return promise;
+  }
+
+  refreshInBackground(cacheKey, range, { config, settings }) {
+    if (this.refreshing.has(cacheKey)) return;
+    this.readFresh(cacheKey, range, { config, settings }).catch((error) => {
+      this.logger.warn?.("calendar.refresh_failed", { error: error.message });
+    });
+  }
+
+  async read(cacheKey, range, { config, settings, force = false }) {
+    // Only the newest read of a range, begun since the last Keep or Refresh
+    // cleared things, may fill the cache; a slower older one must not.
+    const generation = this.cacheGeneration;
+    const token = ++this.readSeq;
+    this.latestRead.set(cacheKey, token);
+    const tz = settings.tz || "UTC";
     const now = this.now();
     const { from, to } = rangeInstants(range);
     const want = ["sonarr", "radarr", "lidarr", "maintainerr"].filter((id) => config.sources[id]);
@@ -283,7 +338,7 @@ export class CalendarService {
     if (config.sources.maintainerr && !absent("maintainerr")) {
       tasks.push((async () => {
         if (!apps.maintainerr) return report("maintainerr", false, problems.maintainerr);
-        const list = await this.gatherLeaving(apps, { now, tz, range });
+        const list = await this.gatherLeaving(apps, { now, tz, range, force });
         if (!list.ok) return report("maintainerr", false, list.error);
         const leaving = config.foldSeasonDrops ? foldLeaving(list.events) : list.events;
         events.push(...leaving);
@@ -325,7 +380,10 @@ export class CalendarService {
     }
 
     const result = { range, events: sortEvents(events), sources: sources.sort((a, b) => Object.keys(SOURCE_NAMES).indexOf(a.id) - Object.keys(SOURCE_NAMES).indexOf(b.id)), fetchedAt: new Date(now).toISOString() };
-    this.cache.set(cacheKey, { at: now, result });
+    if (generation === this.cacheGeneration && this.latestRead.get(cacheKey) === token) {
+      this.cache.set(cacheKey, { at: now, result });
+      this.latestRead.delete(cacheKey);
+    }
 
     if (this.cache.size > 30) {
       this.cache.delete(this.cache.keys().next().value);
@@ -334,34 +392,82 @@ export class CalendarService {
     return result;
   }
 
-  async gatherLeaving(apps, { now, tz, range }) {
-    const collections = await this.maintainerr.collections(apps.maintainerr.baseUrl);
-
-    if (!collections.ok) {
-      return { ok: false, error: `Maintainerr: ${collections.error}`, events: [] };
-    }
-
-    const removing = removingCollections(collections.data);
-    const mediaByCollection = new Map();
-    const notes = [];
-
-    for (const collection of removing) {
-      const media = await this.maintainerr.media(apps.maintainerr.baseUrl, collection.id);
-      if (media.ok) mediaByCollection.set(collection.id, Array.isArray(media.data) ? media.data : Array.isArray(media.data?.items) ? media.data.items : []);
-      else notes.push(`Maintainerr did not list "${collection.title}".`);
-    }
-
-    const [movies, series] = await Promise.all([
-      removing.some((collection) => collection.type === "movie") && apps.radarr ? this.library.movies(apps.radarr.baseUrl, apps.radarr.key) : { ok: true, data: [] },
-      removing.some((collection) => collection.type !== "movie") && apps.sonarr ? this.library.series(apps.sonarr.baseUrl, apps.sonarr.key) : { ok: true, data: [] }
-    ]);
-
-    if (!movies.ok || !series.ok) notes.push("Some titles could not be named, because Radarr or Sonarr did not answer.");
+  async gatherLeaving(apps, { now, tz, range, force = false }) {
+    const raw = await this.readLeaving(apps, { force });
+    if (!raw.ok) return { ok: false, error: raw.error, events: [] };
 
     return {
       ok: true,
-      error: notes.length ? notes.join(" ") : null,
-      events: normalizeMaintainerrCalendar({ collections: removing, mediaByCollection, movies: movies.data || [], series: series.data || [], now, tz, range })
+      error: raw.notes.length ? raw.notes.join(" ") : null,
+      events: normalizeMaintainerrCalendar({ collections: raw.removing, mediaByCollection: raw.mediaByCollection, movies: raw.movies, series: raw.series, now, tz, range })
+    };
+  }
+
+  /**
+   * Maintainerr's removal queue and the Radarr and Sonarr libraries that name
+   * it, read together and kept for half an hour. It does not depend on the
+   * range, so every month and the feed share one read.
+   */
+  async readLeaving(apps, { force = false } = {}) {
+    const cached = this.leavingCache;
+    if (!force && cached?.data && this.now() - cached.at < LEAVING_CACHE_MS) return cached.data;
+    if (!force && cached?.promise) return cached.promise;
+
+    const generation = this.leavingGeneration;
+    const promise = this.fetchLeaving(apps).then((data) => {
+      // Only the latest read, started since the last Keep, may fill the cache.
+      if (generation === this.leavingGeneration && this.leavingCache?.promise === promise) {
+        this.leavingCache = data.ok ? { at: this.now(), data } : null;
+      }
+      return data;
+    }, (error) => {
+      if (this.leavingCache?.promise === promise) this.leavingCache = null;
+      throw error;
+    });
+    this.leavingCache = { ...(cached || {}), promise };
+    return promise;
+  }
+
+  async fetchLeaving(apps) {
+    const base = apps.maintainerr.baseUrl;
+    const collections = await this.maintainerr.collections(base);
+
+    if (!collections.ok) {
+      return { ok: false, error: `Maintainerr: ${collections.error}` };
+    }
+
+    const removing = removingCollections(collections.data);
+    const notes = [];
+    // Every collection's titles and the libraries that name them, at once;
+    // a library is asked only when a collection needs it, so an app that is
+    // slow and unneeded cannot hold the page up.
+    const needsMovies = removing.some((collection) => collection.type === "movie");
+    const needsShows = removing.some((collection) => collection.type !== "movie");
+    const [lists, movies, series] = await Promise.all([
+      Promise.all(removing.map((collection) => this.maintainerr.media(base, collection.id))),
+      needsMovies && apps.radarr ? this.library.movies(apps.radarr.baseUrl, apps.radarr.key) : { ok: true, data: [] },
+      needsShows && apps.sonarr ? this.library.series(apps.sonarr.baseUrl, apps.sonarr.key) : { ok: true, data: [] }
+    ]);
+    const mediaByCollection = new Map();
+
+    lists.forEach((media, index) => {
+      const collection = removing[index];
+      if (media.ok) mediaByCollection.set(collection.id, Array.isArray(media.data) ? media.data : Array.isArray(media.data?.items) ? media.data.items : []);
+      else notes.push(`Maintainerr did not list "${collection.title}".`);
+    });
+
+    if (!movies.ok || !series.ok) notes.push("Some titles could not be named, because Radarr or Sonarr did not answer.");
+
+    // Keep only what naming a title needs; a library can be thousands deep.
+    const slim = (item) => ({ id: item.id, title: item.title, tmdbId: item.tmdbId, tvdbId: item.tvdbId, overview: item.overview, images: item.images });
+
+    return {
+      ok: true,
+      removing,
+      mediaByCollection,
+      movies: (movies.data || []).map(slim),
+      series: (series.data || []).map(slim),
+      notes
     };
   }
 
