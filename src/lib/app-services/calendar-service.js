@@ -155,6 +155,8 @@ export class CalendarService {
     // A read already under way began before this; it must not refill the cache.
     this.leavingGeneration += 1;
     this.cacheGeneration += 1;
+    // Reads under way began before this; later callers must not join them.
+    this.refreshing.clear();
   }
 
   /* -------------------------------------------------------------- connect */

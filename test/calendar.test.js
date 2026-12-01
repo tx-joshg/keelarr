@@ -678,3 +678,21 @@ test("a slow older read does not overwrite a newer one, or refill the cache afte
   await beforeKeep;
   assert.equal(service.cache.has("j"), false);
 });
+
+test("a caller after a Keep does not join a read that began before it", async () => {
+  const { service } = stubService();
+  let hold = null;
+  let reads = 0;
+  service.calendar.sonarr = async () => {
+    reads += 1;
+    if (reads === 1) await new Promise((resolve) => (hold = resolve));
+    return { ok: true, data: [] };
+  };
+  const first = service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  service.clearCache();
+  await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  assert.equal(reads, 2);
+  hold();
+  await first;
+});
