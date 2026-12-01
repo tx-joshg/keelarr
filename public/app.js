@@ -6113,7 +6113,9 @@ function calCurrentView(cal) {
 function calRange(cal) {
   const view = calCurrentView(cal);
   const weekStart = cal.data?.config?.weekStart ?? 0;
-  const anchor = cal.anchor || cal.data?.today || new Date().toISOString().slice(0, 10);
+  // Before the first answer, today on this device: in UTC it can already be
+  // tomorrow, which would ask for the wrong month first.
+  const anchor = cal.anchor || cal.data?.today || new Date().toLocaleDateString("en-CA");
 
   if (view === "week") {
     const start = calStartOfWeek(anchor, weekStart);

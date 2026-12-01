@@ -421,6 +421,10 @@ export class DemoKeelarrAppService {
     return this.calendarService.describe(query);
   }
 
+  async warmCalendar() {
+    return this.calendarService.warm();
+  }
+
   async saveCalendar(input = {}) {
     return this.calendarService.saveConfig(input);
   }
