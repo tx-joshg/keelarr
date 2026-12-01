@@ -607,3 +607,41 @@ test("Maintainerr is read once for every month, its collections at once, and aga
   await service.describe({ start: "2026-11-29", end: "2026-12-05" });
   assert.equal(reads.collections, 2);
 });
+
+test("a Refresh reads Maintainerr again, and a read begun before a Keep does not refill the cache", async () => {
+  const { service } = stubService();
+  let reads = 0;
+  let release = null;
+  service.maintainerr = {
+    collections: async () => {
+      reads += 1;
+      if (reads === 3) await new Promise((resolve) => (release = resolve));
+      return { ok: true, data: [] };
+    },
+    media: async () => ({ ok: true, data: [] })
+  };
+
+  await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  await service.describe({ start: "2026-11-29", end: "2026-12-05", force: true });
+  assert.equal(reads, 2);
+
+  // A third read is under way when a Keep lands.
+  const pending = service.readLeaving({ maintainerr: { baseUrl: "http://maintainerr" } }, { force: true });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  service.clearCache();
+  release();
+  await pending;
+  assert.equal(service.leavingCache, null);
+});
+
+test("a library no removal collection needs is not asked", async () => {
+  const { service } = stubService();
+  const asked = [];
+  service.library = { movies: async () => (asked.push("movies"), { ok: true, data: [] }), series: async () => (asked.push("series"), { ok: true, data: [] }) };
+  service.maintainerr = {
+    collections: async () => ({ ok: true, data: [{ id: 1, title: "A", type: "movie", arrAction: 0, deleteAfterDays: 10 }] }),
+    media: async () => ({ ok: true, data: [] })
+  };
+  await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  assert.deepEqual(asked, ["movies"]);
+});

@@ -143,11 +143,14 @@ export class CalendarService {
     this.cache = new Map();
     this.refreshing = new Map();
     this.leavingCache = null;
+    this.leavingGeneration = 0;
   }
 
   clearCache() {
     this.cache.clear();
     this.leavingCache = null;
+    // A read already under way began before this; it must not refill the cache.
+    this.leavingGeneration += 1;
   }
 
   /* -------------------------------------------------------------- connect */
@@ -247,15 +250,18 @@ export class CalendarService {
       }
     }
 
-    return this.readFresh(cacheKey, range, { config, settings });
+    return this.readFresh(cacheKey, range, { config, settings, force });
   }
 
   /** One read per key at a time; a second caller waits on the first. */
-  readFresh(cacheKey, range, { config, settings }) {
+  readFresh(cacheKey, range, { config, settings, force = false }) {
     const running = this.refreshing.get(cacheKey);
-    if (running) return running;
+    // A Refresh asks the apps again even if a read is already under way.
+    if (running && !force) return running;
 
-    const promise = this.read(cacheKey, range, { config, settings }).finally(() => this.refreshing.delete(cacheKey));
+    const promise = this.read(cacheKey, range, { config, settings, force }).finally(() => {
+      if (this.refreshing.get(cacheKey) === promise) this.refreshing.delete(cacheKey);
+    });
     this.refreshing.set(cacheKey, promise);
     return promise;
   }
@@ -267,7 +273,7 @@ export class CalendarService {
     });
   }
 
-  async read(cacheKey, range, { config, settings }) {
+  async read(cacheKey, range, { config, settings, force = false }) {
     const tz = settings.tz || "UTC";
     const now = this.now();
     const { from, to } = rangeInstants(range);
@@ -321,7 +327,7 @@ export class CalendarService {
     if (config.sources.maintainerr && !absent("maintainerr")) {
       tasks.push((async () => {
         if (!apps.maintainerr) return report("maintainerr", false, problems.maintainerr);
-        const list = await this.gatherLeaving(apps, { now, tz, range });
+        const list = await this.gatherLeaving(apps, { now, tz, range, force });
         if (!list.ok) return report("maintainerr", false, list.error);
         const leaving = config.foldSeasonDrops ? foldLeaving(list.events) : list.events;
         events.push(...leaving);
@@ -372,8 +378,8 @@ export class CalendarService {
     return result;
   }
 
-  async gatherLeaving(apps, { now, tz, range }) {
-    const raw = await this.readLeaving(apps);
+  async gatherLeaving(apps, { now, tz, range, force = false }) {
+    const raw = await this.readLeaving(apps, { force });
     if (!raw.ok) return { ok: false, error: raw.error, events: [] };
 
     return {
@@ -388,16 +394,20 @@ export class CalendarService {
    * it, read together and kept for half an hour. It does not depend on the
    * range, so every month and the feed share one read.
    */
-  async readLeaving(apps) {
+  async readLeaving(apps, { force = false } = {}) {
     const cached = this.leavingCache;
-    if (cached?.data && this.now() - cached.at < LEAVING_CACHE_MS) return cached.data;
-    if (cached?.promise) return cached.promise;
+    if (!force && cached?.data && this.now() - cached.at < LEAVING_CACHE_MS) return cached.data;
+    if (!force && cached?.promise) return cached.promise;
 
+    const generation = this.leavingGeneration;
     const promise = this.fetchLeaving(apps).then((data) => {
-      this.leavingCache = data.ok ? { at: this.now(), data } : null;
+      // Only the latest read, started since the last Keep, may fill the cache.
+      if (generation === this.leavingGeneration && this.leavingCache?.promise === promise) {
+        this.leavingCache = data.ok ? { at: this.now(), data } : null;
+      }
       return data;
     }, (error) => {
-      this.leavingCache = null;
+      if (this.leavingCache?.promise === promise) this.leavingCache = null;
       throw error;
     });
     this.leavingCache = { ...(cached || {}), promise };
@@ -406,13 +416,7 @@ export class CalendarService {
 
   async fetchLeaving(apps) {
     const base = apps.maintainerr.baseUrl;
-    // The libraries do not depend on Maintainerr's answer, so all of it is
-    // asked at once.
-    const [collections, movies, series] = await Promise.all([
-      this.maintainerr.collections(base),
-      apps.radarr ? this.library.movies(apps.radarr.baseUrl, apps.radarr.key) : { ok: true, data: [] },
-      apps.sonarr ? this.library.series(apps.sonarr.baseUrl, apps.sonarr.key) : { ok: true, data: [] }
-    ]);
+    const collections = await this.maintainerr.collections(base);
 
     if (!collections.ok) {
       return { ok: false, error: `Maintainerr: ${collections.error}` };
@@ -420,7 +424,16 @@ export class CalendarService {
 
     const removing = removingCollections(collections.data);
     const notes = [];
-    const lists = await Promise.all(removing.map((collection) => this.maintainerr.media(base, collection.id)));
+    // Every collection's titles and the libraries that name them, at once;
+    // a library is asked only when a collection needs it, so an app that is
+    // slow and unneeded cannot hold the page up.
+    const needsMovies = removing.some((collection) => collection.type === "movie");
+    const needsShows = removing.some((collection) => collection.type !== "movie");
+    const [lists, movies, series] = await Promise.all([
+      Promise.all(removing.map((collection) => this.maintainerr.media(base, collection.id))),
+      needsMovies && apps.radarr ? this.library.movies(apps.radarr.baseUrl, apps.radarr.key) : { ok: true, data: [] },
+      needsShows && apps.sonarr ? this.library.series(apps.sonarr.baseUrl, apps.sonarr.key) : { ok: true, data: [] }
+    ]);
     const mediaByCollection = new Map();
 
     lists.forEach((media, index) => {
