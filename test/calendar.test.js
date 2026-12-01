@@ -696,3 +696,30 @@ test("a caller after a Keep does not join a read that began before it", async ()
   hold();
   await first;
 });
+
+test("where the apps are is remembered between ranges, and a Refresh looks again", async () => {
+  const { service } = stubService();
+  const inner = service.connect;
+  let connects = 0;
+  service.connect = async (...args) => (connects += 1, inner(...args));
+
+  await service.describe({ start: "2026-11-29", end: "2026-12-05" });
+  await service.describe({ start: "2026-12-06", end: "2026-12-12" });
+  assert.equal(connects, 1);
+
+  await service.describe({ start: "2026-12-06", end: "2026-12-12", force: true });
+  assert.equal(connects, 2);
+});
+
+test("a change to how Keelarr reaches the apps is not answered from memory", async () => {
+  const { service } = stubService();
+  const inner = service.connect;
+  let connects = 0;
+  service.connect = async (...args) => (connects += 1, inner(...args));
+  const settings = await service.loadSettings();
+
+  await service.connectCached(settings, ["sonarr"]);
+  await service.connectCached(settings, ["sonarr"]);
+  await service.connectCached({ ...settings, runtime: "kubernetes", kubeNamespace: "media" }, ["sonarr"]);
+  assert.equal(connects, 2);
+});

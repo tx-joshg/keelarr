@@ -6129,6 +6129,35 @@ function calRange(cal) {
   return { start, end: calAddDays(start, 41) };
 }
 
+function calStepAnchor(anchor, view, step) {
+  if (view === "month") {
+    const date = new Date(`${anchor.slice(0, 7)}-01T12:00:00Z`);
+    date.setUTCMonth(date.getUTCMonth() + step);
+    return date.toISOString().slice(0, 10);
+  }
+  return calAddDays(anchor, step * (view === "week" ? 7 : 28));
+}
+
+/**
+ * Ask for the ranges either side of this one in the background, so stepping
+ * to the next or previous month is answered from Keelarr's memory.
+ */
+function calPrefetchNeighbours(cal) {
+  const anchor = cal.anchor || cal.data?.today;
+  if (!anchor) return;
+  const view = calCurrentView(cal);
+  const now = Date.now();
+  cal.prefetched = cal.prefetched || new Map();
+  for (const step of [1, -1]) {
+    const range = calRange({ ...cal, anchor: calStepAnchor(anchor, view, step) });
+    const key = `${range.start}|${range.end}`;
+    // Keelarr keeps an answer for five minutes; asking again sooner is waste.
+    if (key === cal.rangeKey || now - (cal.prefetched.get(key) || 0) < 4 * 60_000) continue;
+    cal.prefetched.set(key, now);
+    request(`/api/calendar?${new URLSearchParams({ start: range.start, end: range.end })}`).catch(() => cal.prefetched.delete(key));
+  }
+}
+
 async function loadCalendar({ refresh = false } = {}) {
   const cal = calendarUi();
   const range = calRange(cal);
@@ -6147,6 +6176,7 @@ async function loadCalendar({ refresh = false } = {}) {
     // A saved answer came back at once while Keelarr reads the apps again;
     // pick up the new one quietly when it is ready.
     if (data.stale) calQuietRefresh(key);
+    else setTimeout(() => calPrefetchNeighbours(calendarUi()), 300);
     if (!cal.anchor) cal.anchor = data.today;
     if (!cal.form) cal.form = structuredClone(data.config);
     // The first answer may change the default view, and so the range.
@@ -6671,16 +6701,7 @@ appNode.addEventListener("click", (event) => {
     }
 
     if (action === "today") cal.anchor = cal.data?.today || null;
-    else if (anchor) {
-      const step = action === "next" ? 1 : -1;
-      if (view === "month") {
-        const date = new Date(`${anchor.slice(0, 7)}-01T12:00:00Z`);
-        date.setUTCMonth(date.getUTCMonth() + step);
-        cal.anchor = date.toISOString().slice(0, 10);
-      } else {
-        cal.anchor = calAddDays(anchor, step * (view === "week" ? 7 : 28));
-      }
-    }
+    else if (anchor) cal.anchor = calStepAnchor(anchor, view, action === "next" ? 1 : -1);
 
     render();
     return;

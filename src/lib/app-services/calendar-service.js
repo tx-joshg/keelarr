@@ -44,6 +44,10 @@ const STALE_MS = 6 * 60 * 60 * 1000;
 // Maintainerr's queue and the libraries that name it change slowly and are the
 // heaviest reads, so they are kept longer than the calendars.
 const LEAVING_CACHE_MS = 30 * 60 * 1000;
+// Where each app is and its key: inspecting containers and reading config
+// files is most of a read's time, and changes only when the stack does.
+// Kept in memory only, never written down.
+const CONNECT_CACHE_MS = 10 * 60 * 1000;
 const MAX_RANGE_DAYS = 120;
 
 const SOURCE_NAMES = { sonarr: "Sonarr", radarr: "Radarr", lidarr: "Lidarr", maintainerr: "Maintainerr", seerr: "Seerr", keelarr: "Keelarr" };
@@ -144,6 +148,7 @@ export class CalendarService {
     this.refreshing = new Map();
     this.leavingCache = null;
     this.leavingGeneration = 0;
+    this.connectCache = new Map();
     this.cacheGeneration = 0;
     this.readSeq = 0;
     this.latestRead = new Map();
@@ -157,11 +162,32 @@ export class CalendarService {
     this.cacheGeneration += 1;
     // Reads under way began before this; later callers must not join them.
     this.refreshing.clear();
+    this.connectCache.clear();
   }
 
   /* -------------------------------------------------------------- connect */
 
   /** Where each wanted app answers from the controller's side, and its key. */
+  /** connect(), remembered briefly per set of apps and stack layout. */
+  async connectCached(settings, ids, { force = false } = {}) {
+    // Keyed on all of the settings: the runtime, namespace, host address and
+    // anything else that decides where the apps are changes the answer.
+    const key = JSON.stringify([ids, settings]);
+    const cached = this.connectCache.get(key);
+    if (!force && cached && this.now() - cached.at < CONNECT_CACHE_MS) return cached.promise;
+
+    const promise = this.connect(settings, ids);
+    this.connectCache.set(key, { at: this.now(), promise });
+    promise.then((result) => {
+      // A failed link is not remembered: the next read tries again.
+      if (Object.keys(result.problems || {}).length && this.connectCache.get(key)?.promise === promise) this.connectCache.delete(key);
+    }, () => {
+      if (this.connectCache.get(key)?.promise === promise) this.connectCache.delete(key);
+    });
+    if (this.connectCache.size > 10) this.connectCache.delete(this.connectCache.keys().next().value);
+    return promise;
+  }
+
   async connect(settings, ids) {
     const wanted = ids.filter((id) => settings.selectedServiceIds.includes(id) && settings.services[id]);
     const services = wanted.map((id) => settings.services[id]);
@@ -181,6 +207,8 @@ export class CalendarService {
     );
     const controller = buildEndpoint({ serviceId: "keelarr", name: "Keelarr", containerName: "keelarr", fallbackPort: null, inspect: byName.get("keelarr"), networkDrivers: drivers });
     const hostAddress = hostAddressFrom(settings);
+
+    const pendingKeys = [];
 
     for (const service of services) {
       const endpoint = buildEndpoint({
@@ -209,16 +237,20 @@ export class CalendarService {
         continue;
       }
 
-      const key = (await this.readApiKey(settings, service, { logger: this.logger })).key;
+      pendingKeys.push((async () => {
+        const key = (await this.readApiKey(settings, service, { logger: this.logger })).key;
 
-      if (!key) {
-        problems[service.id] = `Keelarr could not read ${service.name}'s API key.`;
-        continue;
-      }
+        if (!key) {
+          problems[service.id] = `Keelarr could not read ${service.name}'s API key.`;
+          return;
+        }
 
-      apps[service.id] = { baseUrl: link.baseUrl, key, name: service.name };
+        apps[service.id] = { baseUrl: link.baseUrl, key, name: service.name };
+      })());
     }
 
+    // Each app's key is in its own container; read them together.
+    await Promise.all(pendingKeys);
     return { apps, problems };
   }
 
@@ -291,7 +323,7 @@ export class CalendarService {
     const want = ["sonarr", "radarr", "lidarr", "maintainerr"].filter((id) => config.sources[id]);
     // Maintainerr's records carry ids, not titles: Radarr and Sonarr name them.
     const connectIds = [...new Set([...want, "seerr", ...(config.sources.maintainerr ? ["radarr", "sonarr"] : [])])];
-    const { apps, problems } = await this.connect(settings, connectIds);
+    const { apps, problems } = await this.connectCached(settings, connectIds, { force });
     const sources = [];
     const events = [];
     const unmonitored = config.showUnmonitored;
