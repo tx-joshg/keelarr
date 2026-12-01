@@ -71,10 +71,13 @@ if (typeof keelarrApp.initialize === "function") {
   }
 }
 
-// Read the calendar once the controller is ready, so the first visit to the
-// Calendar page is answered from memory instead of waiting on every app.
-if (typeof keelarrApp.describeCalendar === "function") {
-  keelarrApp.describeCalendar({}).catch((error) => {
+// Read the ranges the Calendar page opens on once the controller is ready,
+// and again every half hour, so a visit is answered from memory instead of
+// waiting on every app.
+if (typeof keelarrApp.warmCalendar === "function") {
+  const warmCalendar = () => keelarrApp.warmCalendar().catch((error) => {
     logger.warn("calendar.warm_failed", { message: error.message });
   });
+  warmCalendar();
+  setInterval(warmCalendar, 30 * 60 * 1000).unref();
 }

@@ -104,6 +104,10 @@ export class KeelarrAppService {
   async describeCalendar(query = {}) {
     return this.calendarService.describe(query);
   }
+  warmCalendar() {
+    return this.calendarService.warm();
+  }
+
 
   async saveCalendar(input = {}) {
     return this.calendarService.saveConfig(input);

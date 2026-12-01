@@ -382,6 +382,21 @@ test("answers are cached for five minutes, and a refresh reads again", async () 
   assert.equal(calls.filter((call) => call[0] === "sonarr").length, 2);
 });
 
+test("warming fills the month grid, this week and the agenda the page opens on", async () => {
+  const { service, calls } = stubService();
+  const ranges = await service.warm();
+  assert.equal(ranges.length, 3);
+  const reads = calls.filter((call) => call[0] === "sonarr").length;
+  assert.equal(reads, 3);
+
+  for (const range of ranges) {
+    const result = await service.describe(range);
+    assert.equal(result.stale, undefined);
+  }
+  assert.equal(calls.filter((call) => call[0] === "sonarr").length, reads, "the page's first loads come from the cache");
+  assert.equal(ranges[0].start <= ranges[2].start, true);
+});
+
 test("a range is capped, and a bad one falls back to around today", async () => {
   const { service } = stubService();
   assert.deepEqual(service.normalizeRange("2026-01-01", "2027-12-31", TZ), { start: "2026-01-01", end: "2026-05-01" });

@@ -503,6 +503,39 @@ export class CalendarService {
     };
   }
 
+  /**
+   * The ranges the Calendar page opens on (this month's grid, this week and
+   * the agenda, as the page works them out), so a visit is answered from
+   * memory. Run at startup and every half hour; with answers served while
+   * stale for six hours, the page never waits on the apps to open.
+   */
+  async warm() {
+    const [settings, config] = await Promise.all([this.loadSettings(), this.readConfig()]);
+    const tz = settings.tz || "UTC";
+    const today = dayKeyIn(tz, this.now());
+    const addDays = (day, days) => {
+      const date = new Date(`${day}T12:00:00Z`);
+      date.setUTCDate(date.getUTCDate() + days);
+      return date.toISOString().slice(0, 10);
+    };
+    const startOfWeek = (day) => addDays(day, -((new Date(`${day}T12:00:00Z`).getUTCDay() - config.weekStart + 7) % 7));
+    const monthStart = startOfWeek(`${today.slice(0, 7)}-01`);
+    const weekStart = startOfWeek(today);
+    const ranges = [
+      { start: monthStart, end: addDays(monthStart, 41) },
+      { start: weekStart, end: addDays(weekStart, 6) },
+      { start: today, end: addDays(today, 27) }
+    ];
+
+    for (const range of ranges) {
+      // One after another: the first fills the shared Maintainerr and app
+      // caches, so the rest are quick and the apps are not asked three times.
+      await this.gather(this.normalizeRange(range.start, range.end, tz), { config, settings, force: false });
+    }
+
+    return ranges;
+  }
+
   /** The calendar page: events for a range, the settings, and the feed's path. */
   async describe({ start, end, force = false } = {}) {
     const [settings, config, secrets] = await Promise.all([this.loadSettings(), this.readConfig(), this.readSecrets()]);
