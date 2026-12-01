@@ -645,3 +645,36 @@ test("a library no removal collection needs is not asked", async () => {
   await service.describe({ start: "2026-11-29", end: "2026-12-05" });
   assert.deepEqual(asked, ["movies"]);
 });
+
+test("a slow older read does not overwrite a newer one, or refill the cache after a Keep", async () => {
+  const { service } = stubService();
+  const range = { start: "2026-11-29", end: "2026-12-05" };
+  let hold = null;
+  let first = true;
+  service.calendar.sonarr = async () => {
+    if (first) {
+      first = false;
+      await new Promise((resolve) => (hold = resolve));
+      return { ok: true, data: [] };
+    }
+    return { ok: true, data: [episode()] };
+  };
+
+  const config = await service.readConfig();
+  const settings = await service.loadSettings();
+  const slow = service.read("k", range, { config, settings });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await service.read("k", range, { config, settings, force: true });
+  const newer = service.cache.get("k").result.events.length;
+  hold();
+  await slow;
+  assert.equal(service.cache.get("k").result.events.length, newer);
+
+  first = true;
+  const beforeKeep = service.read("j", range, { config, settings });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  service.clearCache();
+  hold();
+  await beforeKeep;
+  assert.equal(service.cache.has("j"), false);
+});

@@ -144,6 +144,9 @@ export class CalendarService {
     this.refreshing = new Map();
     this.leavingCache = null;
     this.leavingGeneration = 0;
+    this.cacheGeneration = 0;
+    this.readSeq = 0;
+    this.latestRead = new Map();
   }
 
   clearCache() {
@@ -151,6 +154,7 @@ export class CalendarService {
     this.leavingCache = null;
     // A read already under way began before this; it must not refill the cache.
     this.leavingGeneration += 1;
+    this.cacheGeneration += 1;
   }
 
   /* -------------------------------------------------------------- connect */
@@ -274,6 +278,11 @@ export class CalendarService {
   }
 
   async read(cacheKey, range, { config, settings, force = false }) {
+    // Only the newest read of a range, begun since the last Keep or Refresh
+    // cleared things, may fill the cache; a slower older one must not.
+    const generation = this.cacheGeneration;
+    const token = ++this.readSeq;
+    this.latestRead.set(cacheKey, token);
     const tz = settings.tz || "UTC";
     const now = this.now();
     const { from, to } = rangeInstants(range);
@@ -369,7 +378,10 @@ export class CalendarService {
     }
 
     const result = { range, events: sortEvents(events), sources: sources.sort((a, b) => Object.keys(SOURCE_NAMES).indexOf(a.id) - Object.keys(SOURCE_NAMES).indexOf(b.id)), fetchedAt: new Date(now).toISOString() };
-    this.cache.set(cacheKey, { at: now, result });
+    if (generation === this.cacheGeneration && this.latestRead.get(cacheKey) === token) {
+      this.cache.set(cacheKey, { at: now, result });
+      this.latestRead.delete(cacheKey);
+    }
 
     if (this.cache.size > 30) {
       this.cache.delete(this.cache.keys().next().value);
