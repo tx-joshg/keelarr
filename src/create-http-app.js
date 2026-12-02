@@ -303,6 +303,17 @@ export function createHttpApp({
   });
 
   /**
+   * Nothing else lives under /newsletter. The reverse proxy in front of
+   * Keelarr may open this prefix to everyone (a Cloudflare Access bypass, so
+   * viewers can use their links), so anything that is not one of the two
+   * signed pages above stops here instead of falling through to the app's own
+   * files and page.
+   */
+  app.use("/newsletter", (_request, response) => {
+    response.status(404).type("html").send(badLink());
+  });
+
+  /**
    * The calendar's subscribable feed. Open without the password, like the
    * newsletter's pages, because a phone's calendar app cannot sign in: the
    * long random token in the path is the credential, it only works while the

@@ -796,6 +796,14 @@ test("the preferences page opens only with a good link and saves on POST", async
     assert.equal(forged.status, 404);
     assert.equal(saved.length, 1);
 
+    // Only the two signed pages answer under /newsletter, so a proxy that
+    // opens that prefix to everyone exposes nothing else.
+    for (const path of ["/newsletter/x", "/newsletter/..%2fapp.js", "/newsletter/%2e%2e%2fapi%2fhealth", "/newsletter"]) {
+      const res = await fetch(`${base}${path}`);
+      assert.equal(res.status, 404, path);
+      assert.doesNotMatch(await res.text(), /<script/);
+    }
+
     // The app's own files are revalidated, so a new release shows at once.
     assert.equal((await fetch(`${base}/app.js`)).headers.get("cache-control"), "no-cache");
   } finally {

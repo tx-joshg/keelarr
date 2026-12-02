@@ -76,6 +76,15 @@ them off the list.
 
 An unsubscribed viewer is shown as such under Viewers, with **Put back**.
 
+### Behind a login proxy
+
+If Keelarr sits behind Cloudflare Access or another login proxy, viewers can't
+open these links until the proxy lets `/newsletter/` through. In Cloudflare,
+add a self-hosted Access application for `<your-host>/newsletter` with a
+**Bypass** policy that includes **Everyone**, and leave the rest of the host
+protected. Keelarr answers only the two signed pages under that prefix and
+returns 404 for anything else there.
+
 ## When it sends
 
 Once per window, on the day and time you choose, in the timezone from Settings.
